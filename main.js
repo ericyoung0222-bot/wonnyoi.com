@@ -86,6 +86,21 @@ if (langButton) {
   });
 }
 
+/* ---------- 이메일 링크 ---------- */
+
+// HTML에는 주소가 나뉘어 적혀 있고, 여기서 합쳐서 누를 수 있는 메일 링크로 만듭니다.
+const emailLink = document.querySelector('[data-js="email"]');
+if (emailLink) {
+  const user = emailLink.dataset.user ?? '';
+  const host = emailLink.dataset.host ?? '';
+  if (/^[a-z0-9._-]+$/i.test(user) && /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(host)) {
+    const address = `${user}@${host}`;
+    emailLink.href = `mailto:${address}`;
+    const text = emailLink.querySelector('[data-js="email-text"]');
+    if (text) text.textContent = address;
+  }
+}
+
 /* ---------- 프로젝트 카드 ---------- */
 
 function renderProject(project) {

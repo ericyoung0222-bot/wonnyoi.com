@@ -143,7 +143,8 @@
       <section class="block reveal" aria-labelledby="contact">
         <h2 class="block__title" id="contact"><span class="idx" aria-hidden="true">04</span><span class="t-ko">연락</span><span class="t-en" lang="en">Contact</span></h2>
         <ul class="links">
-          <li><a class="link" href="mailto:yunionga@hanyang.ac.kr"><span class="link__label"><span class="t-ko">이메일</span><span class="t-en" lang="en">Email</span></span><span class="link__value">yunionga@hanyang.ac.kr</span></a></li>
+          <li><!-- 주소를 통째로 적지 않습니다(수집 봇 방지). main.js가 data-user와 data-host를 합쳐 메일 링크로 만듭니다. -->
+            <a class="link" href="#contact" data-js="email" data-user="yunionga" data-host="hanyang.ac.kr"><span class="link__label"><span class="t-ko">이메일</span><span class="t-en" lang="en">Email</span></span><span class="link__value" data-js="email-text">yunionga [at] hanyang.ac.kr</span></a></li>
           <li><a class="link" href="https://github.com/ericyoung0222-bot" rel="noopener noreferrer"><span class="link__label">GitHub</span><span class="link__value">ericyoung0222-bot <span aria-hidden="true">↗</span></span></a></li>
         </ul>
       </section>
