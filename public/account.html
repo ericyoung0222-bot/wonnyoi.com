@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="ko" data-lang="ko">
+<head>
+  <meta charset="utf-8">
+  <!-- 이 줄은 지우거나 고치지 마세요. 허용한 곳의 파일만 실행·표시하도록 막는 설정입니다. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>계정 — wonnyoi</title>
+  <meta name="color-scheme" content="light dark">
+  <meta name="referrer" content="same-origin">
+  <meta name="robots" content="noindex">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css?v=20261130b">
+  <script type="module" src="/app/account.js?v=20261130b"></script>
+</head>
+<body data-page="account">
+  <a class="skip" href="#main"><span class="t-ko">본문으로 건너뛰기</span><span class="t-en" lang="en">Skip to content</span></a>
+  <div class="page">
+    <header class="top">
+      <a class="top__host" href="/">wonnyoi.com</a>
+      <nav class="nav" aria-label="메뉴">
+        <a class="nav__link" href="/guestbook"><span class="t-ko">방명록</span><span class="t-en" lang="en">Guestbook</span></a>
+        <a class="nav__link" href="/letter"><span class="t-ko">편지</span><span class="t-en" lang="en">Letter</span></a>
+        <span data-js="account-link"></span>
+        <button class="lang" type="button" data-js="lang-toggle" aria-label="Switch to English"><span class="t-ko" lang="en">EN</span><span class="t-en" lang="ko">한국어</span></button>
+      </nav>
+    </header>
+
+    <main id="main" class="app">
+      <h1 class="app__title"><span class="t-ko">계정</span><span class="t-en" lang="en">Account</span></h1>
+      <p class="status" data-js="status" role="status" hidden></p>
+      <div data-js="panel" hidden>
+        <form class="card form" data-js="nickname-form" novalidate>
+          <label class="field">
+            <span class="field__label"><span class="t-ko">닉네임</span><span class="t-en" lang="en">Nickname</span></span>
+            <input class="field__input" data-js="nickname" type="text" maxlength="40" autocomplete="nickname" required>
+          </label>
+          <p class="field__hint"><span class="t-ko">방명록에 보이는 이름이에요. 1~20자.</span><span class="t-en" lang="en">Shown in the guestbook. 1 to 20 characters.</span></p>
+          <button class="btn" type="submit"><span class="t-ko">닉네임 저장</span><span class="t-en" lang="en">Save nickname</span></button>
+        </form>
+
+        <section class="card">
+          <h2 class="card__name"><span class="t-ko">로그인 방식</span><span class="t-en" lang="en">Sign-in methods</span></h2>
+          <ul class="tags" data-js="linked"></ul>
+          <div class="stack stack--row" data-js="link-buttons"></div>
+        </section>
+
+        <section class="card">
+          <h2 class="card__name"><span class="t-ko">나가기</span><span class="t-en" lang="en">Leave</span></h2>
+          <div class="stack stack--row">
+            <button class="btn btn--quiet" type="button" data-js="logout"><span class="t-ko">로그아웃</span><span class="t-en" lang="en">Sign out</span></button>
+            <button class="btn btn--danger" type="button" data-js="delete"><span class="t-ko">계정 삭제</span><span class="t-en" lang="en">Delete account</span></button>
+          </div>
+          <p class="field__hint"><span class="t-ko">계정을 삭제하면 내가 쓴 방명록 글과 편지가 모두 바로 지워지고 되돌릴 수 없어요.</span><span class="t-en" lang="en">Deleting your account immediately and permanently removes your guestbook entries and letters.</span></p>
+        </section>
+      </div>
+    </main>
+
+    <footer class="foot">
+      <span class="foot__copy">© 2026 Shin Wonyoung</span>
+      <a class="foot__link" href="/#privacy"><span class="t-ko">개인정보 안내</span><span class="t-en" lang="en">Privacy</span></a>
+    </footer>
+  </div>
+  <noscript><p class="page">이 화면은 JavaScript가 켜져 있어야 쓸 수 있어요.</p></noscript>
+</body>
+</html>

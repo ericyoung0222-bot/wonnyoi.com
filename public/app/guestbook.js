@@ -1,0 +1,152 @@
+// 방명록: 누구나 읽고, 로그인한 사람만 씁니다. 내 글은 수정·삭제할 수 있습니다.
+import { $, api, bindCounter, el, errorText, fill, formatTime, mountTurnstile, renderAccountLink, showStatus, t } from './common.js';
+
+const MAX = 300;
+const list = $('list');
+const more = $('more');
+const listStatus = $('list-status');
+const form = $('form');
+const input = $('body');
+const formStatus = $('form-status');
+const submit = $('submit');
+const loginHint = $('login-hint');
+
+let cursor = null;
+let turnstile = { token: () => null, reset: () => {} };
+
+function renderItem(item) {
+  const node = el('li', 'entry');
+  const head = el('div', 'entry__head');
+  head.append(el('span', 'entry__name', item.nickname));
+  const time = el('time', 'entry__time', formatTime(item.createdAt));
+  time.dateTime = new Date(item.createdAt * 1000).toISOString();
+  head.append(time);
+  if (item.edited) head.append(fill(el('span', 'entry__edited'), t('수정됨', 'edited')));
+  // 글 내용은 글자로만 넣습니다. 태그가 들어 있어도 그대로 글자로 보입니다.
+  const body = el('p', 'entry__body', item.body);
+  node.append(head, body);
+
+  if (item.mine) {
+    const tools = el('div', 'entry__tools');
+    const edit = fill(el('button', 'btn btn--quiet'), t('수정', 'Edit'));
+    const remove = fill(el('button', 'btn btn--quiet'), t('삭제', 'Delete'));
+    edit.type = 'button';
+    remove.type = 'button';
+    tools.append(edit, remove);
+    node.append(tools);
+
+    edit.addEventListener('click', () => startEdit(node, item, body, tools));
+    remove.addEventListener('click', async () => {
+      if (remove.dataset.armed !== '1') {
+        remove.dataset.armed = '1';
+        fill(remove, t('정말 삭제', 'Confirm delete'));
+        return;
+      }
+      remove.disabled = true;
+      try {
+        await api('DELETE', `/api/guestbook/${item.id}`);
+        node.remove();
+      } catch (error) {
+        remove.disabled = false;
+        showStatus(listStatus, errorText(error), 'error');
+      }
+    });
+  }
+  return node;
+}
+
+function startEdit(node, item, body, tools) {
+  const area = el('textarea', 'field__input');
+  area.rows = 4;
+  area.maxLength = MAX * 2;
+  area.value = item.body;
+  const counter = el('span', 'field__count');
+  const save = fill(el('button', 'btn'), t('저장', 'Save'));
+  const cancel = fill(el('button', 'btn btn--quiet'), t('취소', 'Cancel'));
+  save.type = 'button';
+  cancel.type = 'button';
+  const row = el('div', 'entry__tools');
+  row.append(save, cancel, counter);
+  body.hidden = true;
+  tools.hidden = true;
+  node.append(area, row);
+  bindCounter(area, counter, MAX);
+  area.focus();
+
+  const close = () => {
+    area.remove();
+    row.remove();
+    body.hidden = false;
+    tools.hidden = false;
+  };
+  cancel.addEventListener('click', close);
+  save.addEventListener('click', async () => {
+    save.disabled = true;
+    try {
+      await api('PATCH', `/api/guestbook/${item.id}`, { body: area.value });
+      item.body = area.value.trim();
+      body.textContent = item.body;
+      close();
+    } catch (error) {
+      save.disabled = false;
+      showStatus(listStatus, errorText(error), 'error');
+    }
+  });
+}
+
+async function loadPage(reset = false) {
+  more.disabled = true;
+  try {
+    const data = await api('GET', `/api/guestbook${cursor && !reset ? `?cursor=${encodeURIComponent(cursor)}` : ''}`);
+    if (reset) list.replaceChildren();
+    list.append(...data.items.map(renderItem));
+    cursor = data.nextCursor;
+    more.hidden = cursor === null;
+    if (list.childElementCount === 0) showStatus(listStatus, t('아직 글이 없어요. 첫 글을 남겨 주세요.', 'No entries yet. Be the first to write.'), 'info');
+    else showStatus(listStatus, null);
+  } catch (error) {
+    showStatus(listStatus, errorText(error), 'error');
+  } finally {
+    more.disabled = false;
+  }
+}
+
+more.addEventListener('click', () => loadPage(false));
+
+form.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const text = input.value.trim();
+  if ([...text].length < 1 || [...text].length > MAX) {
+    showStatus(formStatus, t(`1자 이상 ${MAX}자 이하로 써 주세요.`, `Write between 1 and ${MAX} characters.`), 'error');
+    return;
+  }
+  const token = turnstile.token();
+  if (!token) {
+    showStatus(formStatus, t('아래의 자동 입력 방지 확인이 끝나면 다시 눌러 주세요.', 'Wait for the bot check below to finish, then try again.'), 'error');
+    return;
+  }
+  submit.disabled = true;
+  try {
+    await api('POST', '/api/guestbook', { body: text, turnstile: token });
+    input.value = '';
+    input.dispatchEvent(new Event('input'));
+    showStatus(formStatus, t('글을 남겼어요.', 'Your entry was posted.'), 'ok');
+    cursor = null;
+    await loadPage(true);
+  } catch (error) {
+    showStatus(formStatus, errorText(error), 'error');
+  } finally {
+    turnstile.reset();
+    submit.disabled = false;
+  }
+});
+
+const user = await renderAccountLink();
+if (user) {
+  form.hidden = false;
+  bindCounter(input, $('count'), MAX);
+  turnstile = await mountTurnstile($('turnstile'));
+} else {
+  loginHint.hidden = false;
+}
+await loadPage(true);

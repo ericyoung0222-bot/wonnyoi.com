@@ -1,0 +1,164 @@
+// 브라우저 모의 공격·동작 테스트 (로컬 전용). 사용: node tests/browser-attack.mjs
+// `npm run dev`가 떠 있어야 합니다. 실제 브라우저(Edge)로 로그인부터 글쓰기·편지·관리자 화면까지 눌러 보며,
+// 저장된 스크립트가 실행되지 않는지(저장형 XSS)와 화면의 보안 설정이 기능을 막지 않는지 확인합니다.
+import { chromium } from 'playwright-core';
+import { BASE, adminClaims, mintJwt, mock, sql, startMock } from './api-attack.mjs';
+
+let failed = 0;
+let passed = 0;
+const check = (name, ok, detail = '') => {
+  if (ok) passed += 1;
+  else failed += 1;
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${ok || detail === '' ? '' : `  -- ${String(detail).slice(0, 400)}`}`);
+};
+
+const RUN = Date.now();
+const XSS_NICK = '<img src=x onerror="window.__pwn=1">';
+const XSS_BODY = `<script>window.__pwn=2</script><img src=x onerror="window.__pwn=3"> "'><svg onload=window.__pwn=4> ${RUN}`;
+const XSS_TITLE = '<b onmouseover=window.__pwn=5>제목</b>';
+
+const server = await startMock();
+const browser = await chromium.launch({ channel: 'msedge' });
+try {
+  sql('DELETE FROM rate_limits; DELETE FROM letters; DELETE FROM guestbook; DELETE FROM sessions; DELETE FROM oauth_states; DELETE FROM identities; DELETE FROM users;');
+
+  const context = await browser.newContext({ locale: 'ko-KR' });
+  const page = await context.newPage();
+  const errors = [];
+  const outside = [];
+  page.on('console', (message) => {
+    if (message.type() === 'error') errors.push(message.text());
+  });
+  page.on('pageerror', (error) => errors.push(String(error)));
+  page.on('request', (request) => {
+    const url = request.url();
+    if (!url.startsWith(BASE) && !url.startsWith('http://127.0.0.1:8799') && !url.startsWith('https://challenges.cloudflare.com')) outside.push(url);
+  });
+  const pwned = () => page.evaluate(() => window.__pwn ?? null);
+
+  // 홈 → 편지 쓰기 버튼 → 로그인 안내
+  await page.goto(`${BASE}/`, { waitUntil: 'load' });
+  await page.waitForTimeout(500);
+  check('U1 홈에 편지 쓰기 버튼과 개인정보 안내', (await page.locator('a.btn[href="/letter"]').count()) === 1 && (await page.locator('#privacy').count()) === 1);
+  await page.goto(`${BASE}/guestbook`, { waitUntil: 'load' });
+  await page.locator('[data-js="login-hint"]').first().waitFor({ state: 'visible', timeout: 15000 }).catch(() => {});
+  check('U2 비로그인 방명록: 글쓰기 대신 로그인 안내', (await page.locator('[data-js="login-hint"]').isVisible()) && !(await page.locator('[data-js="form"]').isVisible()));
+
+  // 화면에서 카카오 로그인 (닉네임에 스크립트를 심은 계정)
+  mock.nextUser.kakao = { id: 3000000 + (RUN % 1000000), nickname: XSS_NICK };
+  await page.goto(`${BASE}/login?next=/guestbook`, { waitUntil: 'load' });
+  await page.locator('[data-js="providers"] a').first().waitFor({ state: 'visible', timeout: 15000 }).catch(() => {});
+  check('U3 로그인 화면에 카카오·구글 버튼', (await page.locator('[data-js="providers"] a').count()) === 2);
+  await page.locator('a.btn--kakao').click();
+  await page.waitForURL(`${BASE}/guestbook`);
+  await page.locator('[data-js="form"]').waitFor({ state: 'visible', timeout: 15000 }).catch(() => {});
+  check('U4 로그인 후 방명록으로 돌아와 글쓰기 폼이 보임', await page.locator('[data-js="form"]').isVisible());
+  check('X2 스크립트가 든 닉네임이 글자로만 보이고 실행되지 않음', (await page.locator('[data-js="account-link"] a').innerText()) === XSS_NICK.slice(0, 20) && (await pwned()) === null, await page.locator('[data-js="account-link"]').innerText());
+
+  // Turnstile 위젯이 우리 보안 설정(CSP + Trusted Types) 아래에서 동작하는지
+  let turnstileOk = false;
+  try {
+    await page.waitForFunction(() => document.querySelector('[data-js="turnstile"] iframe, [data-js="turnstile"] input[name="cf-turnstile-response"]') !== null, null, { timeout: 15000 });
+    await page.waitForFunction(() => (document.querySelector('[data-js="turnstile"] input[name="cf-turnstile-response"]')?.value || '').length > 0, null, { timeout: 20000 });
+    turnstileOk = true;
+  } catch {
+    turnstileOk = false;
+  }
+  check('T2 Turnstile 위젯이 CSP·Trusted Types 아래에서 토큰을 발급', turnstileOk, errors.join(' | '));
+
+  // 저장형 XSS: 방명록
+  await page.locator('[data-js="body"]').fill(XSS_BODY);
+  await page.locator('[data-js="submit"]').click();
+  await page.waitForFunction(() => document.querySelectorAll('[data-js="list"] .entry').length === 1, null, { timeout: 15000 }).catch(() => {});
+  const entry = page.locator('[data-js="list"] .entry').first();
+  const entryState = await page.evaluate(() => {
+    const node = document.querySelector('[data-js="list"] .entry');
+    return node ? { text: node.querySelector('.entry__body').textContent, bad: node.querySelectorAll('script,img,svg,b,iframe').length } : null;
+  });
+  check('X3 스크립트가 든 방명록 글이 글자로만 보임', entryState !== null && entryState.text === XSS_BODY && entryState.bad === 0 && (await pwned()) === null, JSON.stringify(entryState) + ' ' + (await page.locator('[data-js="form-status"]').innerText().catch(() => '')));
+  check('U5 내 글에는 수정·삭제 버튼', (await entry.locator('button').count()) === 2);
+
+  // 수정
+  await entry.locator('button').first().click();
+  await entry.locator('textarea').fill('고친 글 <i>기울임</i>');
+  await entry.locator('.entry__tools .btn').first().click();
+  await page.waitForFunction(() => document.querySelector('[data-js="list"] .entry__body')?.textContent === '고친 글 <i>기울임</i>', null, { timeout: 10000 }).catch(() => {});
+  check('U6 내 글 수정', (await entry.locator('.entry__body').innerText()) === '고친 글 <i>기울임</i>' && (await entry.locator('i').count()) === 0);
+
+  // 다른 사람(비로그인)이 볼 때도 실행되지 않고, 수정·삭제 버튼이 없음
+  const visitor = await (await browser.newContext()).newPage();
+  await visitor.goto(`${BASE}/guestbook`, { waitUntil: 'load' });
+  await visitor.locator('[data-js="list"] .entry').first().waitFor({ state: 'visible', timeout: 15000 }).catch(() => {});
+  check('X4 다른 방문자 화면에서도 실행되지 않고 버튼 없음', (await visitor.evaluate(() => window.__pwn ?? null)) === null && (await visitor.locator('[data-js="list"] .entry button').count()) === 0 && (await visitor.locator('[data-js="list"] .entry__name').innerText()) === XSS_NICK.slice(0, 20));
+  await visitor.context().close();
+
+  // 편지 보내기 (제목·본문에 스크립트)
+  await page.goto(`${BASE}/letter`, { waitUntil: 'load' });
+  await page.locator('[data-js="writer"]').first().waitFor({ state: 'visible', timeout: 15000 }).catch(() => {});
+  await page.waitForFunction(() => (document.querySelector('[data-js="turnstile"] input[name="cf-turnstile-response"]')?.value || '').length > 0, null, { timeout: 20000 }).catch(() => {});
+  await page.locator('[data-js="title"]').fill(XSS_TITLE);
+  await page.locator('[data-js="body"]').fill(`편지 본문 ${XSS_BODY}`);
+  await page.locator('[data-js="submit"]').click();
+  await page.waitForFunction(() => document.querySelectorAll('[data-js="sent"] .entry').length === 1, null, { timeout: 15000 }).catch(() => {});
+  const sent = await page.evaluate(() => {
+    const node = document.querySelector('[data-js="sent"] .entry');
+    return node ? { title: node.querySelector('.entry__name').textContent, bad: node.querySelectorAll('script,img,svg,b').length, text: node.textContent } : null;
+  });
+  check('U7 편지를 보내면 내 목록에 제목만 보임 (본문 없음)', sent !== null && sent.title === XSS_TITLE && sent.bad === 0 && !sent.text.includes('편지 본문'), JSON.stringify(sent) + ' ' + (await page.locator('[data-js="form-status"]').innerText().catch(() => '')));
+
+  // 관리자 화면: 올바른 Access 토큰을 가진 브라우저
+  const adminContext = await browser.newContext({ extraHTTPHeaders: { 'cf-access-jwt-assertion': mintJwt(adminClaims()) } });
+  const adminPage = await adminContext.newPage();
+  const adminErrors = [];
+  adminPage.on('console', (message) => {
+    if (message.type() === 'error') adminErrors.push(message.text());
+  });
+  adminPage.on('pageerror', (error) => adminErrors.push(String(error)));
+  await adminPage.goto(`${BASE}/admin/`, { waitUntil: 'load' });
+  await adminPage.locator('[data-js="letter-list"] .entry').first().waitFor({ state: 'visible', timeout: 15000 }).catch(() => {});
+  check('M10 관리자 화면에 받은 편지가 보임', (await adminPage.locator('[data-js="letter-list"] .entry').count()) === 1, adminErrors.join(' | '));
+  await adminPage.locator('[data-js="letter-list"] .entry button').click();
+  await adminPage.waitForFunction(() => !document.querySelector('[data-js="reader"]').hidden, null, { timeout: 10000 }).catch(() => {});
+  const read = await adminPage.evaluate(() => {
+    const node = document.querySelector('[data-js="reader"]');
+    return { body: node.querySelector('.letter__body')?.textContent ?? '', bad: node.querySelectorAll('script,img,svg,b').length, pwn: window.__pwn ?? null };
+  });
+  check('X5 관리자가 편지를 열어도 스크립트가 실행되지 않음', read.body === `편지 본문 ${XSS_BODY}` && read.bad === 0 && read.pwn === null, JSON.stringify(read));
+  await adminPage.locator('[data-js="tab-guestbook"]').click();
+  await adminPage.waitForFunction(() => document.querySelectorAll('[data-js="guestbook-list"] .entry').length === 1, null, { timeout: 10000 }).catch(() => {});
+  await adminPage.locator('[data-js="guestbook-list"] .entry button').first().click();
+  await adminPage.waitForFunction(() => document.querySelector('[data-js="guestbook-list"] .entry')?.classList.contains('is-hidden-entry'), null, { timeout: 10000 }).catch(() => {});
+  check('M11 관리자가 방명록 글을 숨김', await adminPage.evaluate(() => document.querySelector('[data-js="guestbook-list"] .entry')?.classList.contains('is-hidden-entry') === true && (window.__pwn ?? null) === null));
+  check('M12 관리자 화면 콘솔 오류 없음', adminErrors.length === 0, adminErrors.join(' | '));
+  await adminContext.close();
+
+  // 토큰 없는 브라우저는 관리자 화면을 볼 수 없음
+  await page.goto(`${BASE}/admin/`, { waitUntil: 'load' });
+  check('M13 일반 로그인 브라우저는 관리자 화면 접근 불가', (await page.locator('[data-js="letter-list"]').count()) === 0);
+
+  // 계정: 닉네임 변경 → 로그아웃
+  await page.goto(`${BASE}/account`, { waitUntil: 'load' });
+  await page.locator('[data-js="panel"]').first().waitFor({ state: 'visible', timeout: 15000 }).catch(() => {});
+  await page.locator('[data-js="nickname"]').fill('새 닉네임');
+  await page.locator('[data-js="nickname-form"] button').click();
+  await page.waitForFunction(() => document.querySelector('[data-js="status"]')?.classList.contains('is-ok'), null, { timeout: 10000 }).catch(() => {});
+  check('U8 닉네임 변경', await page.evaluate(() => document.querySelector('[data-js="status"]').classList.contains('is-ok')));
+  await page.locator('[data-js="logout"]').click();
+  await page.waitForURL(`${BASE}/`);
+  await page.goto(`${BASE}/account`, { waitUntil: 'load' });
+  await page.waitForURL(//login/, { timeout: 10000 }).catch(() => {});
+  check('U9 로그아웃하면 계정 화면이 로그인으로 넘어감', page.url().startsWith(`${BASE}/login`));
+
+  check('X6 방문 내내 심은 스크립트가 한 번도 실행되지 않음', (await pwned()) === null);
+  check('N1 허용하지 않은 외부 요청 없음', outside.length === 0, outside.join(', '));
+  check('N2 화면 콘솔 오류 없음 (보안 설정이 기능을 막지 않음)', errors.length === 0, errors.join(' | '));
+  await context.close();
+} catch (error) {
+  failed += 1;
+  console.error('테스트 실행 오류:', error);
+} finally {
+  await browser.close();
+  server.close();
+}
+console.log(`\n${passed}개 통과, ${failed}개 실패`);
+process.exit(failed === 0 ? 0 : 1);

@@ -119,7 +119,7 @@ function startMock() {
     if (url.pathname === '/cdn-cgi/access/certs') return send(200, { keys: [jwk] });
 
     if (url.pathname === '/turnstile/siteverify') {
-      const ok = form.get('response') === 'good-token' && form.get('secret') === '1x0000000000000000000000000000000AA';
+      const ok = ['good-token', 'XXXX.DUMMY.TOKEN.XXXX'].includes(form.get('response')) && form.get('secret') === '1x0000000000000000000000000000000AA';
       return send(200, { success: ok, 'error-codes': ok ? [] : ['invalid-input-response'] });
     }
 
@@ -590,8 +590,12 @@ function sourceChecks() {
 
 /* ---------- 실행 ---------- */
 
-const server = LIVE ? null : await startMock();
-try {
+export { BASE, MOCK, Jar, adminClaims, call, mintJwt, mock, sql, startMock };
+
+// 다른 테스트가 모의 서버만 빌려 쓸 때는 아래 실행 부분을 건너뜁니다.
+const isMain = (process.argv[1] || '').replace(/\\/g, '/').endsWith('tests/api-attack.mjs');
+const server = !isMain || LIVE ? null : await startMock();
+if (isMain) try {
   console.log(`대상: ${BASE} (${LIVE ? '실서버: 로그인 없이 가능한 공격만' : '로컬: 전체'})\n`);
   // 로컬에서는 이전 실행이 남긴 횟수 제한 기록을 먼저 비웁니다.
   if (!LIVE) sql('DELETE FROM rate_limits');
@@ -605,4 +609,4 @@ try {
   server?.close();
 }
 console.log(`\n${passed}개 통과, ${failed}개 실패`);
-process.exit(failed === 0 ? 0 : 1);
+if (isMain) process.exit(failed === 0 ? 0 : 1);

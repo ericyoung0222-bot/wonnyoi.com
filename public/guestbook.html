@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="ko" data-lang="ko">
+<head>
+  <meta charset="utf-8">
+  <!-- 이 줄은 지우거나 고치지 마세요. 허용한 곳의 파일만 실행·표시하도록 막는 설정입니다. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://challenges.cloudflare.com; style-src 'self'; img-src 'self'; connect-src 'self'; frame-src https://challenges.cloudflare.com; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>방명록 — wonnyoi</title>
+  <meta name="color-scheme" content="light dark">
+  <meta name="referrer" content="same-origin">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css?v=20261130b">
+  <!-- 자동 입력 방지(Cloudflare Turnstile). 이 페이지에서만 허용한 외부 스크립트입니다. -->
+  <script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit" defer></script>
+  <script type="module" src="/app/guestbook.js?v=20261130b"></script>
+</head>
+<body data-page="guestbook">
+  <a class="skip" href="#main"><span class="t-ko">본문으로 건너뛰기</span><span class="t-en" lang="en">Skip to content</span></a>
+  <div class="page">
+    <header class="top">
+      <a class="top__host" href="/">wonnyoi.com</a>
+      <nav class="nav" aria-label="메뉴">
+        <a class="nav__link" href="/guestbook"><span class="t-ko">방명록</span><span class="t-en" lang="en">Guestbook</span></a>
+        <a class="nav__link" href="/letter"><span class="t-ko">편지</span><span class="t-en" lang="en">Letter</span></a>
+        <span data-js="account-link"></span>
+        <button class="lang" type="button" data-js="lang-toggle" aria-label="Switch to English"><span class="t-ko" lang="en">EN</span><span class="t-en" lang="ko">한국어</span></button>
+      </nav>
+    </header>
+
+    <main id="main" class="app">
+      <h1 class="app__title"><span class="t-ko">방명록</span><span class="t-en" lang="en">Guestbook</span></h1>
+      <p class="app__lead"><span class="t-ko">다녀간 흔적을 남겨 주세요. 누구나 읽을 수 있어요.</span><span class="t-en" lang="en">Leave a note. Everyone can read it.</span></p>
+
+      <p class="card" data-js="login-hint" hidden>
+        <a class="card__link" href="/login?next=/guestbook"><span class="t-ko">로그인하고 글 남기기</span><span class="t-en" lang="en">Sign in to write</span></a>
+      </p>
+
+      <form class="card form" data-js="form" novalidate hidden>
+        <label class="field">
+          <span class="field__label"><span class="t-ko">남길 말</span><span class="t-en" lang="en">Your note</span></span>
+          <textarea class="field__input" data-js="body" rows="4" maxlength="600" required></textarea>
+        </label>
+        <span class="field__count" data-js="count" aria-live="polite"></span>
+        <div class="turnstile" data-js="turnstile"></div>
+        <button class="btn" type="submit" data-js="submit"><span class="t-ko">남기기</span><span class="t-en" lang="en">Post</span></button>
+        <p class="status" data-js="form-status" role="status" hidden></p>
+      </form>
+
+      <p class="status" data-js="list-status" role="status" hidden></p>
+      <ul class="entries" data-js="list"></ul>
+      <button class="btn btn--quiet btn--wide" type="button" data-js="more" hidden><span class="t-ko">더 보기</span><span class="t-en" lang="en">Load more</span></button>
+    </main>
+
+    <footer class="foot">
+      <span class="foot__copy">© 2026 Shin Wonyoung</span>
+      <a class="foot__link" href="/#privacy"><span class="t-ko">개인정보 안내</span><span class="t-en" lang="en">Privacy</span></a>
+    </footer>
+  </div>
+  <noscript><p class="page">이 화면은 JavaScript가 켜져 있어야 쓸 수 있어요.</p></noscript>
+</body>
+</html>
