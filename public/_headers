@@ -1,0 +1,10 @@
+# 정적 파일에 붙는 보안 헤더. API 응답에는 src/util.js 의 securityHeaders 가 같은 값을 붙입니다.
+/*
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: DENY
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=(), browsing-topics=()
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Resource-Policy: same-origin
+  Strict-Transport-Security: max-age=15552000; includeSubDomains
+  Content-Security-Policy: frame-ancestors 'none'
