@@ -1,1 +1,7 @@
 .claude/
+*.local.md
+tests-local/
+.env*
+.dev.vars
+.wrangler/
+node_modules/
