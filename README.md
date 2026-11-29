@@ -28,3 +28,10 @@
 - 응답 헤더(Cloudflare): HSTS, `frame-ancestors 'none'`, `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy`, `Permissions-Policy`, COOP, CORP
 - 프로젝트 링크는 `https://` 주소만 표시
 - 다른 사이트의 프레임 안에서는 표시하지 않음
+
+## 파일을 고친 뒤 꼭 할 일
+
+Cloudflare가 `style.css`, `main.js`, `projects.js`를 몇 시간 동안 기억해 둡니다. 이 파일을 고쳤으면 주소 뒤의 `?v=날짜` 값을 새 값으로 바꿔야 방문자에게 바로 반영됩니다.
+
+- `style.css`나 `main.js`를 고쳤을 때: `index.html`과 `404.html`의 `?v=` 값
+- `projects.js`를 고쳤을 때: `main.js` 맨 위 `import` 줄의 `?v=` 값, 그리고 `index.html`의 `main.js?v=` 값
