@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <!-- 이 줄은 지우거나 고치지 마세요. 스크립트와 외부 요청을 모두 막는 설정입니다. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>wonnyoi — 신원영</title>
+  <meta name="description" content="웹을 만들고, 만든 것을 직접 공격해 보고, 다시 막는 법을 공부하는 신원영의 페이지.">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f5f3ee" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0f1114" media="(prefers-color-scheme: dark)">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://wonnyoi.com/">
+  <meta property="og:title" content="wonnyoi — 신원영">
+  <meta property="og:description" content="웹을 만들고, 만든 것을 직접 공격해 보고, 다시 막는 법을 공부해요.">
+  <link rel="canonical" href="https://wonnyoi.com/">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <a class="skip" href="#main">본문으로 건너뛰기</a>
+
+  <div class="page">
+    <header class="top">
+      <span class="top__host">wonnyoi.com</span>
+      <span class="top__status"><span class="dot" aria-hidden="true"></span>연구실 준비 중</span>
+    </header>
+
+    <main id="main">
+      <section class="hero">
+        <h1 class="wordmark">wonnyoi<span class="cursor" aria-hidden="true"></span></h1>
+        <p class="hero__name">신원영</p>
+        <p class="hero__lead">웹을 만들고, 만든 것을 직접 공격해 보고, 다시 막는 법을 공부해요.</p>
+      </section>
+
+      <section class="block" aria-labelledby="work">
+        <h2 class="block__title" id="work"><span class="idx" aria-hidden="true">01</span>만든 것</h2>
+        <a class="card" href="https://music.wonnyoi.com/">
+          <span class="card__head">
+            <span class="card__name">곡찾기</span>
+            <span class="card__host">music.wonnyoi.com <span aria-hidden="true">↗</span></span>
+          </span>
+          <span class="card__text">좋아하는 곡 3~5개를 고르면 비슷한 곡을 추천해 주고, 플레이리스트로 저장할 수 있는 사이트예요. 팀 프로젝트에서 개발을 맡았어요.</span>
+          <span class="tags">
+            <span class="tag">HTML · CSS · JS</span>
+            <span class="tag">Firebase</span>
+            <span class="tag">Last.fm API</span>
+          </span>
+        </a>
+      </section>
+
+      <section class="block" aria-labelledby="lab">
+        <h2 class="block__title" id="lab"><span class="idx" aria-hidden="true">02</span>연구실</h2>
+        <p class="block__lead">내 사이트를 직접 공격해 보고 막아 본 기록을 여기에 쌓을 예정이에요. 아래는 지금까지 곡찾기에 적용해 본 것들이에요.</p>
+        <dl class="notes">
+          <div class="note">
+            <dt>CSP · Trusted Types</dt>
+            <dd>허용한 스크립트만 실행하고, HTML을 넣는 통로를 한 곳으로 좁혔어요.</dd>
+          </div>
+          <div class="note">
+            <dt>SRI</dt>
+            <dd>외부에서 받는 Firebase SDK 파일의 해시를 고정했어요.</dd>
+          </div>
+          <div class="note">
+            <dt>클릭재킹 방어</dt>
+            <dd>다른 사이트가 페이지를 프레임 안에 넣지 못해요.</dd>
+          </div>
+          <div class="note">
+            <dt>TLS · HSTS</dt>
+            <dd>TLS 1.2 이상만 받고, 브라우저가 HTTPS로만 접속해요.</dd>
+          </div>
+          <div class="note">
+            <dt>요청 속도 제한</dt>
+            <dd>한 IP에서 요청이 몰리면 잠시 차단해요.</dd>
+          </div>
+        </dl>
+      </section>
+
+      <section class="block" aria-labelledby="page">
+        <h2 class="block__title" id="page"><span class="idx" aria-hidden="true">03</span>이 페이지</h2>
+        <p class="block__lead">스크립트 0개, 외부 요청 0개. HTML 파일 하나와 CSS 파일 하나로 만들었어요.</p>
+        <pre class="term" tabindex="0" aria-label="이 페이지의 응답 헤더"><code><span class="term__prompt">$</span> curl -sI https://wonnyoi.com
+<span class="term__key">strict-transport-security:</span> max-age=15552000; includeSubDomains
+<span class="term__key">content-security-policy:</span> frame-ancestors 'none'
+<span class="term__key">x-frame-options:</span> DENY
+<span class="term__key">x-content-type-options:</span> nosniff
+<span class="term__key">cross-origin-resource-policy:</span> same-origin</code></pre>
+      </section>
+    </main>
+
+    <footer class="foot">
+      <nav class="foot__links" aria-label="링크">
+        <a href="https://github.com/ericyoung0222-bot">GitHub</a>
+        <a href="/.well-known/security.txt">security.txt</a>
+      </nav>
+      <span class="foot__copy">© 2026 wonnyoi</span>
+    </footer>
+  </div>
+</body>
+</html>

@@ -1,0 +1,5 @@
+# wonnyoi.com 과 그 서브도메인의 보안 문제 제보 창구
+Contact: https://github.com/ericyoung0222-bot/music-recommend/security/advisories/new
+Expires: 2027-11-29T00:00:00.000Z
+Preferred-Languages: ko, en
+Canonical: https://wonnyoi.com/.well-known/security.txt
