@@ -1,100 +1,164 @@
 <!doctype html>
-<html lang="ko">
+<html lang="ko" data-lang="ko">
 <head>
   <meta charset="utf-8">
-  <!-- 이 줄은 지우거나 고치지 마세요. 스크립트와 외부 요청을 모두 막는 설정입니다. -->
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+  <!-- 이 줄은 지우거나 고치지 마세요. 이 사이트의 파일만 실행·표시하도록 막는 설정입니다. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>wonnyoi — 신원영</title>
-  <meta name="description" content="웹을 만들고, 만든 것을 직접 공격해 보고, 다시 막는 법을 공부하는 신원영의 페이지.">
+  <title>신원영 — wonnyoi</title>
+  <meta name="description" content="바이오와 기술 사이에서, 직접 만들어 검증하는 사람. 한양대학교 ERICA 바이오신약융합학부 신원영의 소개 페이지.">
+  <meta name="author" content="신원영 (Shin Wonyoung)">
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#f5f3ee" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#0f1114" media="(prefers-color-scheme: dark)">
-  <meta property="og:type" content="website">
-  <meta property="og:url" content="https://wonnyoi.com/">
-  <meta property="og:title" content="wonnyoi — 신원영">
-  <meta property="og:description" content="웹을 만들고, 만든 것을 직접 공격해 보고, 다시 막는 법을 공부해요.">
   <link rel="canonical" href="https://wonnyoi.com/">
+
+  <!-- 링크를 공유할 때 보이는 제목·설명·그림. 그림을 바꾸려면 og.png(1200x630)를 교체하세요. -->
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="wonnyoi">
+  <meta property="og:url" content="https://wonnyoi.com/">
+  <meta property="og:title" content="신원영 — wonnyoi">
+  <meta property="og:description" content="바이오와 기술 사이에서, 직접 만들어 검증하는 사람.">
+  <meta property="og:image" content="https://wonnyoi.com/og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:locale" content="ko_KR">
+  <meta property="og:locale:alternate" content="en_US">
+  <meta name="twitter:card" content="summary_large_image">
+
+  <!-- 파비콘. 바꾸려면 favicon.svg를 교체하세요. -->
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/main.js"></script>
 </head>
 <body>
-  <a class="skip" href="#main">본문으로 건너뛰기</a>
+  <a class="skip" href="#main"><span class="t-ko">본문으로 건너뛰기</span><span class="t-en" lang="en">Skip to content</span></a>
 
   <div class="page">
     <header class="top">
       <span class="top__host">wonnyoi.com</span>
-      <span class="top__status"><span class="dot" aria-hidden="true"></span>연구실 준비 중</span>
+      <button class="lang" type="button" data-js="lang-toggle" aria-label="Switch to English">
+        <span class="t-ko" lang="en">EN</span><span class="t-en" lang="ko">한국어</span>
+      </button>
     </header>
 
     <main id="main">
       <section class="hero">
-        <h1 class="wordmark">wonnyoi<span class="cursor" aria-hidden="true"></span></h1>
-        <p class="hero__name">신원영</p>
-        <p class="hero__lead">웹을 만들고, 만든 것을 직접 공격해 보고, 다시 막는 법을 공부해요.</p>
+        <p class="hero__handle">wonnyoi<span class="cursor" aria-hidden="true"></span></p>
+        <h1 class="hero__name"><span class="t-ko">신원영</span><span class="t-en" lang="en">Shin Wonyoung</span></h1>
+        <p class="hero__lead">
+          <span class="t-ko">바이오와 기술 사이에서, 직접 만들어 검증하는 사람.</span>
+          <span class="t-en" lang="en">Working between biotech and engineering. I build things to test ideas.</span>
+        </p>
+
+        <aside class="notice" aria-labelledby="notice-title">
+          <div class="notice__row">
+            <div class="notice__meta">
+              <span class="notice__label"><span class="t-ko">공지</span><span class="t-en" lang="en">Notice</span></span>
+              <span class="notice__chip" data-js="service-chip" hidden></span>
+            </div>
+            <!-- 직접 그린 전투기 그림(장식용). 색은 style.css의 .notice__art 에서 정합니다. -->
+            <svg class="notice__art" viewBox="0 0 160 96" aria-hidden="true" focusable="false">
+              <defs>
+                <linearGradient id="trail" gradientUnits="userSpaceOnUse" x1="14" y1="84" x2="98" y2="44">
+                  <stop offset="0" stop-color="currentColor" stop-opacity="0"/>
+                  <stop offset="1" stop-color="currentColor" stop-opacity="0.7"/>
+                </linearGradient>
+              </defs>
+              <path d="M14.3 80.4 94.8 40.2M17.8 87.5 98.3 47.3" fill="none" stroke="url(#trail)" stroke-width="2.5" stroke-linecap="round"/>
+              <g transform="translate(86 1) rotate(63.4 32 32)">
+                <path d="M32 4 35 18 36 26 54 40V45L37 40 36 50 43 56V59L32 57 21 59V56L28 50 27 40 10 45V40L28 26 29 18Z" fill="currentColor"/>
+              </g>
+            </svg>
+          </div>
+          <p class="notice__title" id="notice-title">
+            <span class="t-ko">2026.12.21 공군 입대</span>
+            <span class="t-en" lang="en">Enlisting in the ROK Air Force — Dec 21, 2026</span>
+          </p>
+          <p class="notice__text">
+            <span class="t-ko">12월 21일부터 대한민국 공군에서 복무해요. 복무 중에는 답장과 업데이트가 늦을 수 있어요.</span>
+            <span class="t-en" lang="en">I begin my service in the Republic of Korea Air Force on December 21. Replies and updates may be slow while I serve.</span>
+          </p>
+        </aside>
       </section>
 
-      <section class="block" aria-labelledby="work">
-        <h2 class="block__title" id="work"><span class="idx" aria-hidden="true">01</span>만든 것</h2>
-        <a class="card" href="https://music.wonnyoi.com/">
-          <span class="card__head">
-            <span class="card__name">곡찾기</span>
-            <span class="card__host">music.wonnyoi.com <span aria-hidden="true">↗</span></span>
-          </span>
-          <span class="card__text">좋아하는 곡 3~5개를 고르면 비슷한 곡을 추천해 주고, 플레이리스트로 저장할 수 있는 사이트예요. 팀 프로젝트에서 개발을 맡았어요.</span>
-          <span class="tags">
-            <span class="tag">HTML · CSS · JS</span>
-            <span class="tag">Firebase</span>
-            <span class="tag">Last.fm API</span>
-          </span>
-        </a>
-      </section>
-
-      <section class="block" aria-labelledby="lab">
-        <h2 class="block__title" id="lab"><span class="idx" aria-hidden="true">02</span>연구실</h2>
-        <p class="block__lead">내 사이트를 직접 공격해 보고 막아 본 기록을 여기에 쌓을 예정이에요. 아래는 지금까지 곡찾기에 적용해 본 것들이에요.</p>
-        <dl class="notes">
-          <div class="note">
-            <dt>CSP · Trusted Types</dt>
-            <dd>허용한 스크립트만 실행하고, HTML을 넣는 통로를 한 곳으로 좁혔어요.</dd>
+      <section class="block reveal" aria-labelledby="about">
+        <h2 class="block__title" id="about"><span class="idx" aria-hidden="true">01</span><span class="t-ko">소개</span><span class="t-en" lang="en">About</span></h2>
+        <p class="block__lead">
+          <span class="t-ko">연구실 환경을 좋아하고, 아이디어를 직접 만들어서 검증하는 걸 좋아해요.</span>
+          <span class="t-en" lang="en">I like being in the lab, and I like building an idea myself to see if it holds up.</span>
+        </p>
+        <dl class="facts">
+          <div class="fact">
+            <dt><span class="t-ko">소속</span><span class="t-en" lang="en">School</span></dt>
+            <dd>
+              <span class="t-ko">한양대학교 ERICA 첨단융합대학 바이오신약융합학부<br><span class="fact__sub">바이오나노공학 트랙 진학 예정</span></span>
+              <span class="t-en" lang="en">School of Biopharmaceutical Convergence, College of Advanced Convergence, Hanyang University ERICA<br><span class="fact__sub">Planning to enter the Bio-Nano Engineering track</span></span>
+            </dd>
           </div>
-          <div class="note">
-            <dt>SRI</dt>
-            <dd>외부에서 받는 Firebase SDK 파일의 해시를 고정했어요.</dd>
+          <div class="fact">
+            <dt><span class="t-ko">연구</span><span class="t-en" lang="en">Research</span></dt>
+            <dd>
+              <span class="t-ko">바이오신약융합학부 학부연구생</span>
+              <span class="t-en" lang="en">Undergraduate researcher in the same school</span>
+            </dd>
           </div>
-          <div class="note">
-            <dt>클릭재킹 방어</dt>
-            <dd>다른 사이트가 페이지를 프레임 안에 넣지 못해요.</dd>
-          </div>
-          <div class="note">
-            <dt>TLS · HSTS</dt>
-            <dd>TLS 1.2 이상만 받고, 브라우저가 HTTPS로만 접속해요.</dd>
-          </div>
-          <div class="note">
-            <dt>요청 속도 제한</dt>
-            <dd>한 IP에서 요청이 몰리면 잠시 차단해요.</dd>
+          <div class="fact">
+            <dt><span class="t-ko">관심 분야</span><span class="t-en" lang="en">Interests</span></dt>
+            <dd>
+              <span class="t-ko">mRNA 치료제·백신, 바이오 기술의 산업화(기술이전)</span>
+              <span class="t-en" lang="en">mRNA therapeutics and vaccines, and bringing biotech to industry (technology transfer)</span>
+            </dd>
           </div>
         </dl>
       </section>
 
-      <section class="block" aria-labelledby="page">
-        <h2 class="block__title" id="page"><span class="idx" aria-hidden="true">03</span>이 페이지</h2>
-        <p class="block__lead">스크립트 0개, 외부 요청 0개. HTML 파일 하나와 CSS 파일 하나로 만들었어요.</p>
-        <pre class="term" tabindex="0" aria-label="이 페이지의 응답 헤더"><code><span class="term__prompt">$</span> curl -sI https://wonnyoi.com
-<span class="term__key">strict-transport-security:</span> max-age=15552000; includeSubDomains
-<span class="term__key">content-security-policy:</span> frame-ancestors 'none'
-<span class="term__key">x-frame-options:</span> DENY
-<span class="term__key">x-content-type-options:</span> nosniff
-<span class="term__key">cross-origin-resource-policy:</span> same-origin</code></pre>
+      <section class="block reveal" aria-labelledby="projects">
+        <h2 class="block__title" id="projects"><span class="idx" aria-hidden="true">02</span><span class="t-ko">프로젝트</span><span class="t-en" lang="en">Projects</span></h2>
+        <!-- 카드는 projects.js의 목록으로 만들어집니다. 프로젝트를 추가하려면 그 파일만 고치면 됩니다. -->
+        <div class="cards" data-js="projects"></div>
+        <noscript><p class="block__lead">프로젝트 목록을 보려면 JavaScript를 켜 주세요.</p></noscript>
+      </section>
+
+      <section class="block reveal" aria-labelledby="beyond">
+        <h2 class="block__title" id="beyond"><span class="idx" aria-hidden="true">03</span><span class="t-ko">연구실 밖에서</span><span class="t-en" lang="en">Beyond the lab</span></h2>
+        <dl class="facts">
+          <div class="fact">
+            <dt><span class="t-ko">음악</span><span class="t-en" lang="en">Music</span></dt>
+            <dd>
+              <span class="t-ko">밴드 동아리 HEMA에서 리드기타를 쳐요. 공연과 축제 무대에 섰고, 인디·슈게이징 톤을 연구해요.</span>
+              <span class="t-en" lang="en">Lead guitar in the band club HEMA. I've played club shows and festival stages, and I chase indie and shoegaze tones.</span>
+            </dd>
+          </div>
+          <div class="fact">
+            <dt><span class="t-ko">운동</span><span class="t-en" lang="en">Sport</span></dt>
+            <dd>
+              <span class="t-ko">테니스 동아리</span>
+              <span class="t-en" lang="en">Tennis club</span>
+            </dd>
+          </div>
+          <div class="fact">
+            <dt><span class="t-ko">공부 중</span><span class="t-en" lang="en">Learning</span></dt>
+            <dd>
+              <span class="t-ko">리눅스·보안, AI 코딩 에이전트 활용</span>
+              <span class="t-en" lang="en">Linux and security, and working with AI coding agents</span>
+            </dd>
+          </div>
+        </dl>
+      </section>
+
+      <section class="block reveal" aria-labelledby="contact">
+        <h2 class="block__title" id="contact"><span class="idx" aria-hidden="true">04</span><span class="t-ko">연락</span><span class="t-en" lang="en">Contact</span></h2>
+        <ul class="links">
+          <li><a class="link" href="mailto:yunionga@hanyang.ac.kr"><span class="link__label"><span class="t-ko">이메일</span><span class="t-en" lang="en">Email</span></span><span class="link__value">yunionga@hanyang.ac.kr</span></a></li>
+          <li><a class="link" href="https://github.com/ericyoung0222-bot" rel="noopener noreferrer"><span class="link__label">GitHub</span><span class="link__value">ericyoung0222-bot <span aria-hidden="true">↗</span></span></a></li>
+        </ul>
       </section>
     </main>
 
     <footer class="foot">
-      <nav class="foot__links" aria-label="링크">
-        <a href="https://github.com/ericyoung0222-bot">GitHub</a>
-        <a href="/.well-known/security.txt">security.txt</a>
-      </nav>
-      <span class="foot__copy">© 2026 wonnyoi</span>
+      <span class="foot__copy">© 2026 Shin Wonyoung</span>
+      <a class="foot__link" href="/.well-known/security.txt">security.txt</a>
     </footer>
   </div>
 </body>
