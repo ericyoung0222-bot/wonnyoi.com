@@ -1,5 +1,5 @@
 // 방명록: 누구나 읽고, 로그인한 사람만 씁니다. 내 글은 수정·삭제할 수 있습니다.
-import { $, api, bindCounter, confirmClick, el, errorText, fill, formatTime, mountTurnstile, renderAccountLink, showStatus, t } from './common.js';
+import { $, api, bindCounter, clampBody, confirmClick, el, errorText, fill, formatTime, mountTurnstile, renderAccountLink, showStatus, t } from './common.js';
 
 const MAX = 300;
 const list = $('list');
@@ -17,7 +17,8 @@ let turnstile = { token: () => null, reset: () => {} };
 function renderItem(item) {
   const node = el('li', 'entry');
   const head = el('div', 'entry__head');
-  head.append(el('span', 'entry__name', item.nickname));
+  // 닉네임은 <bdi>에 넣습니다. 오른쪽에서 왼쪽으로 쓰는 글자(아랍·히브리)가 옆의 표식 글자 순서를 뒤섞지 못하게 합니다.
+  head.append(el('bdi', 'entry__name', item.nickname));
   // 닉네임은 누구나 같은 이름으로 정할 수 있어서, 계정마다 고정된 표식을 따로 붙입니다.
   // 주인 배지는 서버가 주인 계정이라고 알려 준 글에만 붙습니다(닉네임으로는 흉내 낼 수 없음).
   if (item.owner) head.append(fill(el('span', 'entry__owner'), t('주인', 'Owner')));
@@ -66,6 +67,7 @@ function startEdit(node, item, body, tools) {
   cancel.type = 'button';
   const row = el('div', 'entry__tools');
   row.append(save, cancel, counter);
+  if (body.nextElementSibling?.classList.contains('entry__more')) body.nextElementSibling.remove();
   body.hidden = true;
   tools.hidden = true;
   node.append(area, row);
@@ -86,6 +88,7 @@ function startEdit(node, item, body, tools) {
       item.body = area.value.trim();
       body.textContent = item.body;
       close();
+      clampBody(body);
     } catch (error) {
       save.disabled = false;
       showStatus(listStatus, errorText(error), 'error');
@@ -98,7 +101,9 @@ async function loadPage(reset = false) {
   try {
     const data = await api('GET', `/api/guestbook${cursor && !reset ? `?cursor=${encodeURIComponent(cursor)}` : ''}`);
     if (reset) list.replaceChildren();
-    list.append(...data.items.map(renderItem));
+    const nodes = data.items.map(renderItem);
+    list.append(...nodes);
+    for (const node of nodes) clampBody(node.querySelector('.entry__body'));
     cursor = data.nextCursor;
     more.hidden = cursor === null;
     if (list.childElementCount === 0) showStatus(listStatus, t('아직 글이 없어요. 첫 글을 남겨 주세요.', 'No entries yet. Be the first to write.'), 'info');
@@ -141,11 +146,15 @@ form.addEventListener('submit', async (event) => {
 });
 
 const user = await renderAccountLink();
+// 목록을 먼저 불러옵니다. 자동 입력 방지 위젯(외부 스크립트)이 늦거나 막혀도 글은 바로 보여야 합니다.
+const listed = loadPage(true);
 if (user) {
   form.hidden = false;
   bindCounter(input, $('count'), MAX);
-  turnstile = await mountTurnstile($('turnstile'));
+  mountTurnstile($('turnstile')).then((mounted) => {
+    turnstile = mounted;
+  });
 } else {
   loginHint.hidden = false;
 }
-await loadPage(true);
+await listed;

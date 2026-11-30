@@ -99,6 +99,26 @@ try {
   await page.waitForFunction(() => document.querySelector('[data-js="list"] .entry__body')?.textContent === '고친 글 <i>기울임</i>', null, { timeout: 10000 }).catch(() => {});
   check('U6 내 글 수정', (await entry.locator('.entry__body').innerText()) === '고친 글 <i>기울임</i>' && (await entry.locator('i').count()) === 0);
 
+  // 긴 글은 잘려 보이고 "더 보기"로 펼쳐집니다(글 안에서 따로 스크롤되지 않음: 페이지 스크롤이 글에 붙잡히지 않게).
+  const editTo = async (text) => {
+    await entry.locator('.entry__tools button').first().click();
+    await entry.locator('textarea').fill(text);
+    await entry.locator('.entry__tools:not([hidden]) .btn').first().click();
+    await page.waitForFunction((expected) => document.querySelector('[data-js="list"] .entry__body')?.textContent === expected, text, { timeout: 10000 }).catch(() => {});
+  };
+  await editTo(Array.from({ length: 15 }, (_, i) => `줄 ${i + 1}`).join('\n'));
+  const clamped = await page.evaluate(() => {
+    const body = document.querySelector('[data-js="list"] .entry__body');
+    return { cut: body.scrollHeight > body.clientHeight + 1, scrolls: getComputedStyle(body).overflowY, more: document.querySelectorAll('[data-js="list"] .entry__more').length };
+  });
+  await entry.locator('.entry__more').click();
+  const opened = await page.evaluate(() => {
+    const body = document.querySelector('[data-js="list"] .entry__body');
+    return body.scrollHeight <= body.clientHeight + 1;
+  });
+  await editTo('고친 글 <i>기울임</i>');
+  check('U13 긴 글은 잘려 보이고 더 보기로 펼쳐짐 (글 안 스크롤 없음), 짧은 글에는 버튼 없음', clamped.cut && clamped.scrolls === 'hidden' && clamped.more === 1 && opened && (await entry.locator('.entry__more').count()) === 0, JSON.stringify(clamped));
+
   // 다른 사람(비로그인)이 볼 때도 실행되지 않고, 수정·삭제 버튼이 없음
   const visitor = await (await browser.newContext()).newPage();
   await visitor.goto(`${BASE}/guestbook`, { waitUntil: 'load' });
@@ -185,8 +205,30 @@ try {
   const stillThere = await page.evaluate(async () => (await (await fetch('/api/me')).json()).data.user !== null);
   check('B4 계정 삭제: 더블클릭·빠른 세 번 클릭으로는 삭제 요청이 나가지 않음', deletes.length === 0 && stillThere, deletes.join(', '));
 
+  // 2차 재공격: 다른 사이트가 계정 화면을 작은 창으로 띄우고 "Enter를 빨리 연타하세요"로 유도.
+  // 닉네임까지 입력돼 있다고 가정하고(가장 불리한 경우) 버튼에 초점을 둔 채 Enter를 5초 동안 연타합니다.
+  await page.waitForTimeout(10500);
+  await page.locator('[data-js="delete-confirm"]').fill('새 닉네임');
+  await page.locator('[data-js="delete"]').focus();
+  for (let i = 0; i < 50; i += 1) {
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(100);
+  }
+  const afterMash = await page.evaluate(async () => (await (await fetch('/api/me')).json()).data.user !== null);
+  check('B7 계정 삭제: 버튼에서 Enter를 5초 동안 50번 연타해도 삭제되지 않음', deletes.length === 0 && afterMash, deletes.join(', '));
+  await page.locator('[data-js="delete-confirm"]').fill('');
+
+  // 한 탭에서 로그아웃하면 열어 둔 다른 탭도 내용을 비우고 로그아웃 상태로 바뀝니다.
+  const otherTab = await context.newPage();
+  await otherTab.goto(`${BASE}/letter`, { waitUntil: 'load' });
+  await otherTab.locator('[data-js="writer"]').first().waitFor({ state: 'visible', timeout: 15000 }).catch(() => {});
+  const otherBefore = await otherTab.locator('[data-js="sent"] .entry').count();
+
   await page.locator('[data-js="logout"]').click();
   await page.waitForURL(`${BASE}/`);
+  await otherTab.locator('[data-js="login-hint"]').first().waitFor({ state: 'visible', timeout: 15000 }).catch(() => {});
+  check('B8 한 탭에서 로그아웃하면 다른 탭에 남아 있던 내 편지 목록도 사라짐', otherBefore === 1 && (await otherTab.locator('[data-js="login-hint"]').isVisible()) && (await otherTab.locator('[data-js="sent"] .entry').count()) === 0, otherBefore);
+  await otherTab.close();
   // 주소의 error 값에 자바스크립트 기본 속성 이름을 넣어도 문구로 나오지 않아야 합니다.
   const oddErrors = [];
   for (const name of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {

@@ -126,6 +126,31 @@ export const errorText = (error) => lookup(ERROR_MESSAGES, error?.code) ?? ERROR
 window.addEventListener('pageshow', (event) => {
   if (event.persisted) window.location.reload();
 });
+// 새로 불러오기는 멈출 수 있으므로(느린 연결에서 중지, 스크립트 끔), 캐시에 들어갈 때 화면 내용을 먼저 비웁니다.
+window.addEventListener('pagehide', (event) => {
+  if (event.persisted) document.body.replaceChildren();
+});
+
+// 한 탭에서 로그아웃(또는 계정 삭제)하면 열어 둔 다른 탭도 내용을 비우고 새로 불러옵니다.
+let authChannel = null;
+try {
+  authChannel = new BroadcastChannel('wonnyoi-auth');
+  authChannel.addEventListener('message', (event) => {
+    if (event.data !== 'out') return;
+    document.body.replaceChildren();
+    window.location.reload();
+  });
+} catch {
+  authChannel = null;
+}
+
+export function announceSignOut() {
+  try {
+    authChannel?.postMessage('out');
+  } catch {
+    // 알릴 수 없는 브라우저에서는 다른 탭이 다음에 불러올 때 로그아웃 상태가 됩니다.
+  }
+}
 
 /* ---------- 되돌릴 수 없는 버튼 ---------- */
 
@@ -139,14 +164,27 @@ document.addEventListener('visibilitychange', () => {
 });
 window.addEventListener('blur', disarmAll);
 
-// 한 번 누르면 확인 문구로 바뀌고, 잠깐(기본 2초) 눌리지 않다가 다시 눌러야 실행됩니다.
-// 더블클릭이나 연달아 누른 클릭으로는 실행되지 않습니다(다른 사이트가 "빨리 세 번 누르세요"로 유도하는 것도 막음).
+// 한 번 누르면 확인 문구로 바뀌고, 아무것도 누르지 않고 잠깐(기본 2초) 기다린 뒤 다시 눌러야 실행됩니다.
+// 기다리는 동안 누르면 기다림이 처음부터 다시 시작됩니다. 그래서 더블클릭은 물론, 마우스·키보드·손가락으로
+// 계속 연타해도 실행되지 않습니다(다른 사이트가 "빨리 누르세요" 같은 놀이로 유도하는 것을 막음).
 // 확인하지 않고 10초가 지나면 처음 상태로 돌아갑니다.
 export function confirmClick(button, armedLabel, run, { delay = 2000, timeout = 10000 } = {}) {
   const original = [...button.childNodes].map((node) => node.cloneNode(true));
   let armedAt = 0;
+  let lastPress = 0;
   let timer = 0;
   let enableTimer = 0;
+  // 지금부터 delay 동안은 "꺼진 것처럼" 보이게 하고, 확인 없이 timeout이 지나면 처음으로 돌립니다.
+  const startWait = () => {
+    window.clearTimeout(enableTimer);
+    window.clearTimeout(timer);
+    // 실제로 끄지는 않습니다(끄면 키보드로 쓰는 사람이 버튼의 초점을 잃습니다). 이 동안의 누름은 아래에서 무시됩니다.
+    button.setAttribute('aria-disabled', 'true');
+    enableTimer = window.setTimeout(() => {
+      if (armedAt !== 0) button.removeAttribute('aria-disabled');
+    }, delay);
+    timer = window.setTimeout(disarm, timeout);
+  };
   const disarm = () => {
     window.clearTimeout(timer);
     window.clearTimeout(enableTimer);
@@ -161,20 +199,22 @@ export function confirmClick(button, armedLabel, run, { delay = 2000, timeout = 
     if (event.repeat) event.preventDefault();
   });
   button.addEventListener('click', async (event) => {
+    const pressedAt = Date.now();
     if (armedAt === 0) {
-      armedAt = Date.now();
+      armedAt = pressedAt;
+      lastPress = pressedAt;
       armedButtons.add(disarm);
       fill(button, armedLabel);
-      // 기다리는 동안은 "꺼진 것처럼" 보이게만 합니다. 실제로 끄면 키보드로 쓰는 사람이 버튼의 초점을 잃습니다.
-      // 이 동안의 클릭은 아래의 시간 검사에서 무시됩니다.
-      button.setAttribute('aria-disabled', 'true');
-      enableTimer = window.setTimeout(() => {
-        if (armedAt !== 0) button.removeAttribute('aria-disabled');
-      }, delay);
-      timer = window.setTimeout(disarm, timeout);
+      startWait();
       return;
     }
-    if (Date.now() - armedAt < delay || event.detail > 1) return;
+    // 바로 앞의 누름으로부터 충분히 쉬었을 때만 확인으로 칩니다. 아니면 기다림을 다시 시작합니다.
+    const quiet = pressedAt - lastPress;
+    lastPress = pressedAt;
+    if (quiet < delay || event.detail > 1) {
+      startWait();
+      return;
+    }
     window.clearTimeout(timer);
     armedButtons.delete(disarm);
     button.disabled = true;
@@ -187,6 +227,23 @@ export function confirmClick(button, armedLabel, run, { delay = 2000, timeout = 
 }
 
 /* ---------- 화면 조각 ---------- */
+
+// 긴 글은 일정 높이에서 자르고 "더 보기"로 펼칩니다. 글 안에서 따로 스크롤되게 두면
+// 페이지를 내리던 손이 긴 글마다 붙잡혀서, 긴 글 몇 개로 아래 글을 묻을 수 있습니다.
+// 글이 화면에 붙은 뒤에 불러야 높이를 잴 수 있습니다.
+export function clampBody(body) {
+  if (!body) return;
+  if (body.nextElementSibling?.classList.contains('entry__more')) body.nextElementSibling.remove();
+  body.classList.remove('is-open');
+  if (body.scrollHeight <= body.clientHeight + 1) return;
+  const toggle = fill(el('button', 'btn btn--quiet entry__more'), t('더 보기', 'Show more'));
+  toggle.type = 'button';
+  toggle.addEventListener('click', () => {
+    const open = body.classList.toggle('is-open');
+    fill(toggle, open ? t('접기', 'Show less') : t('더 보기', 'Show more'));
+  });
+  body.after(toggle);
+}
 
 // 안내·오류 한 줄. kind: 'error' | 'ok' | 'info'
 export function showStatus(node, message, kind = 'info') {

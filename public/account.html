@@ -50,9 +50,15 @@
           <h2 class="card__name"><span class="t-ko">나가기</span><span class="t-en" lang="en">Leave</span></h2>
           <div class="stack stack--row">
             <button class="btn btn--quiet" type="button" data-js="logout"><span class="t-ko">로그아웃</span><span class="t-en" lang="en">Sign out</span></button>
+          </div>
+          <p class="field__hint"><span class="t-ko">계정을 삭제하면 내가 쓴 방명록 글과 편지가 모두 바로 지워지고 되돌릴 수 없어요. 삭제하려면 아래 칸에 지금 닉네임을 그대로 입력한 뒤 버튼을 눌러 주세요. 로그인한 지 10분이 지났으면 다시 로그인해야 해요.</span><span class="t-en" lang="en">Deleting your account immediately and permanently removes your guestbook entries and letters. To delete, type your current nickname below, then press the button. If you signed in more than 10 minutes ago, sign in again first.</span></p>
+          <label class="field">
+            <span class="field__label"><span class="t-ko">삭제 확인: 지금 닉네임 입력</span><span class="t-en" lang="en">Confirm deletion: type your nickname</span></span>
+            <input class="field__input" data-js="delete-confirm" type="text" maxlength="40" autocomplete="off">
+          </label>
+          <div class="stack stack--row">
             <button class="btn btn--danger" type="button" data-js="delete"><span class="t-ko">계정 삭제</span><span class="t-en" lang="en">Delete account</span></button>
           </div>
-          <p class="field__hint"><span class="t-ko">계정을 삭제하면 내가 쓴 방명록 글과 편지가 모두 바로 지워지고 되돌릴 수 없어요.</span><span class="t-en" lang="en">Deleting your account immediately and permanently removes your guestbook entries and letters.</span></p>
         </section>
       </div>
     </main>

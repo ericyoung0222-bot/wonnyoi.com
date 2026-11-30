@@ -706,6 +706,10 @@ async function localChecks() {
     '사이트 관리자',
     '주인',
     `me ${cp(0x266f)}a1b2c3`,
+    '원영 (주인)',
+    '이 사이트 주인',
+    'Wonyoung (owner)',
+    `원영이 ${cp(0x203b)}3fa9c1`,
     `r${String.fromCharCode(0xd800)}x`,
     `x${cp(0xe0080)}`,
   ];
@@ -876,6 +880,11 @@ async function localChecks() {
   check('D1 로그아웃하면 그 세션 값은 다시 쓸 수 없음', out.status === 200 && (await call('GET', '/api/me', { jar: reuseOut })).data.data.user === null);
   check('D4 로그아웃하면 같은 계정의 다른 기기 세션도 끊김', (await call('GET', '/api/me', { jar: b.jar })).data.data.user === null);
   const delNoToken = await call('DELETE', '/api/me', { jar });
+  // 계정 삭제도 방금 로그인한 세션에서만 됩니다(로그인해 둔 브라우저를 다른 사이트가 조종해 지우는 것 방지).
+  sql('UPDATE sessions SET created_at = created_at - 3600');
+  const delStale = await write(jar, 'DELETE', '/api/me');
+  sql('UPDATE sessions SET created_at = created_at + 3600');
+  check('D5 로그인한 지 오래된 세션으로는 계정을 삭제할 수 없음', delStale.status === 403 && delStale.data.error === 'relogin' && (await call('GET', '/api/me', { jar })).data.data.user !== null, `${delStale.status} ${delStale.data?.error}`);
   const del = await write(jar, 'DELETE', '/api/me');
   const goneJar = new Jar();
   goneJar.cookies.set('sid', relog.jar.cookies.get('sid') ?? 'x');

@@ -871,9 +871,27 @@ textarea.field__input {
   overflow: clip;
 }
 
+/* 긴 글은 잘라 두고 "더 보기" 버튼으로 펼칩니다(안에서 따로 스크롤되면 페이지 스크롤이 글에 붙잡힙니다). */
 .entry__body {
-  max-height: 24em;
-  overflow-y: auto;
+  max-height: 12em;
+  overflow: hidden;
+}
+
+.entry__body.is-open {
+  max-height: none;
+}
+
+.entry__more {
+  margin-top: 0.5rem;
+  min-height: 2.25rem;
+  font-size: 0.8125rem;
+}
+
+/* 닉네임과 표식은 글자 방향을 서로 떼어 놓습니다(오른쪽에서 왼쪽으로 쓰는 닉네임이 표식의 글자 순서를 뒤섞지 못하게). */
+.entry__name,
+.entry__sender,
+.entry__mark {
+  unicode-bidi: isolate;
 }
 
 /* 계정마다 고정된 표식과 주인 배지. 닉네임과 다른 모양이라 닉네임 글자로는 흉내 낼 수 없습니다. */

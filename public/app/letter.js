@@ -77,7 +77,10 @@ if (user) {
   openAt.min = tomorrowInSeoul();
   bindCounter(title, $('title-count'), TITLE_MAX);
   bindCounter(body, $('body-count'), BODY_MAX);
-  turnstile = await mountTurnstile($('turnstile'));
+  // 목록을 먼저 불러옵니다. 자동 입력 방지 위젯(외부 스크립트)이 늦거나 막혀도 목록은 바로 보여야 합니다.
+  mountTurnstile($('turnstile')).then((mounted) => {
+    turnstile = mounted;
+  });
   await loadSent();
 } else {
   $('login-hint').hidden = false;

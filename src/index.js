@@ -132,8 +132,11 @@ async function patchMe(env, ctx, request, ip) {
 }
 
 // 계정 삭제: 내가 쓴 글·편지·로그인 방식·세션을 한 번에 지웁니다(되돌릴 수 없음).
+// 로그인한 지 10분 안의 세션에서만 됩니다. 로그인해 둔 브라우저를 다른 사이트가 조종해
+// (작은 창으로 계정 화면을 띄우고 키를 연타하게 하는 식) 계정을 지우는 것을 막는 마지막 겹입니다.
 async function deleteMe(env, ctx, request, ip) {
   const session = await requireUser(env, ctx, request, ip, { write: true });
+  if (now() - session.createdAt > LINK_FRESH) throw new HttpError(403, 'relogin');
   const id = session.userId;
   await env.DB.batch([
     env.DB.prepare('DELETE FROM letters WHERE user_id = ?1').bind(id),

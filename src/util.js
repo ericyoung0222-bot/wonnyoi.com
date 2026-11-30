@@ -184,11 +184,14 @@ export function readText(source, field, { min = 1, max, multiline = false, maxLi
 
 // '#'과 그렇게 보이는 글자(전각·작은 모양, 음악의 올림표 등)는 닉네임에 쓸 수 없습니다.
 // 이름 옆에 붙는 계정 표식(#abc123)을 흉내 내지 못하게 합니다.
-const NICKNAME_DENY = new RegExp(`[#${String.fromCodePoint(0xff03, 0xfe5f, 0x266f, 0x2317, 0x22d5, 0x2d4c, 0x29e3, 0xa59b)}]`, 'u');
+const NICKNAME_DENY = new RegExp(`[#${String.fromCodePoint(0xff03, 0xfe5f, 0x266f, 0x2317, 0x22d5, 0x2d4c, 0x29e3, 0xa59b, 0x2a33, 0x256a, 0x256b, 0x256c)}]`, 'u');
+// 기호 뒤에 16진수 6자리로 끝나는 이름('원영 ※3fa9c1')도 표식 흉내로 봅니다.
+const MARK_SHAPED_TAIL = /[^\p{L}\p{N}\s][0-9a-f]{6}$/iu;
 // 사이트 주인이나 관리자로 보이는 이름. 주인으로 표시된 계정만 쓸 수 있습니다.
 const RESERVED_NAMES = new Set(['신원영', '원영', 'wonyoung', 'shinwonyoung', 'wonnyoi', '주인', '사이트주인', '관리자', '운영자', 'admin', 'administrator']);
 // 앞이나 뒤에 다른 글자를 붙여도 막는 이름(예: '신원영님', '사이트 관리자').
-const RESERVED_PARTS = ['신원영', 'wonnyoi', '관리자', '운영자', 'admin'];
+// '주인'·'owner'도 여기에 넣어 '원영 (주인)', '이 사이트 주인' 같은 이름을 막습니다.
+const RESERVED_PARTS = ['신원영', 'wonnyoi', 'wonyoung', '관리자', '운영자', 'admin', '주인', 'owner'];
 // 라틴 글자에 닮은 키릴·그리스 글자를 섞어 같은 이름처럼 보이게 하는 것.
 const LATIN = /\p{Script=Latin}/u;
 const LOOKALIKE_SCRIPTS = /[\p{Script=Cyrillic}\p{Script=Greek}]/u;
@@ -205,7 +208,7 @@ export function isReservedName(text) {
 export function isValidNickname(text, { owner = false } = {}) {
   const length = [...text].length;
   if (length < 1 || length > 20) return false;
-  if (!isCleanText(text) || NICKNAME_DENY.test(text)) return false;
+  if (!isCleanText(text) || NICKNAME_DENY.test(text) || MARK_SHAPED_TAIL.test(text)) return false;
   if (LATIN.test(text) && LOOKALIKE_SCRIPTS.test(text)) return false;
   return owner || !isReservedName(text);
 }

@@ -1,5 +1,5 @@
 // 로그인 화면과 계정 화면(닉네임 수정, 로그인 방식 연결·해제, 로그아웃, 계정 삭제).
-import { $, api, confirmClick, el, errorText, fill, formatDate, loadMe, lookup, showStatus, t } from './common.js';
+import { $, announceSignOut, api, confirmClick, el, errorText, fill, formatDate, loadMe, lookup, showStatus, t } from './common.js';
 import { LOGIN_ERRORS } from './messages.js';
 
 const PROVIDER_NAMES = { kakao: t('카카오', 'Kakao'), google: t('구글', 'Google') };
@@ -101,6 +101,7 @@ async function accountPage() {
   $('panel').hidden = false;
   const nickname = $('nickname');
   nickname.value = user.nickname;
+  let currentNickname = user.nickname;
   if (params.get('new') === '1') {
     showStatus(status, t('가입됐어요. 방명록에 보일 닉네임을 정해 주세요.', 'You are signed up. Choose the nickname shown in the guestbook.'), 'info');
     nickname.focus();
@@ -121,6 +122,7 @@ async function accountPage() {
     try {
       const data = await api('PATCH', '/api/me', { nickname: value });
       nickname.value = data.nickname;
+      currentNickname = data.nickname;
       showStatus(status, t('닉네임을 바꿨어요.', 'Nickname updated.'), 'ok');
     } catch (error) {
       showStatus(status, errorText(error), 'error');
@@ -131,19 +133,33 @@ async function accountPage() {
   $('logout').addEventListener('click', async () => {
     try {
       await api('POST', '/api/auth/logout', {});
+      // 열어 둔 다른 탭에도 알려, 그 탭에 남아 있는 내 닉네임·목록을 비웁니다.
+      announceSignOut();
       window.location.replace('/');
     } catch (error) {
       showStatus(status, errorText(error), 'error');
     }
   });
 
-  // 계정 삭제는 한 번 누른 뒤 3초가 지나 다시 눌러야 실행됩니다(더블클릭으로는 지워지지 않음).
+  // 계정 삭제는 세 겹으로 확인합니다.
+  //  1) 아래 칸에 지금 닉네임을 그대로 입력해야 버튼이 눌립니다(버튼만 연달아 눌러서는 지워지지 않음).
+  //  2) 한 번 누른 뒤, 아무것도 누르지 않고 3초가 지나 다시 눌러야 합니다.
+  //  3) 서버는 로그인한 지 10분 안의 세션에서만 받아 줍니다.
+  const remove = $('delete');
+  const typed = $('delete-confirm');
+  remove.addEventListener('click', (event) => {
+    if (typed.value.trim() === currentNickname) return;
+    // 닉네임이 맞지 않으면 아래의 확인 절차로 넘어가지 않습니다.
+    event.stopImmediatePropagation();
+    showStatus(status, t('계정을 삭제하려면 삭제 확인 칸에 지금 닉네임을 그대로 입력해 주세요.', 'To delete your account, type your current nickname in the confirmation field.'), 'error');
+  });
   confirmClick(
-    $('delete'),
+    remove,
     t('되돌릴 수 없어요. 3초 뒤 다시 누르면 삭제', 'This cannot be undone. Press again in 3 seconds'),
     async () => {
       try {
         await api('DELETE', '/api/me');
+        announceSignOut();
         window.location.replace('/');
       } catch (error) {
         showStatus(status, errorText(error), 'error');
