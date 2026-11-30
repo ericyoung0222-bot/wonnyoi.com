@@ -1,0 +1,9 @@
+# 개발 도구(wrangler, playwright-core)의 새 버전을 매주 확인해 PR로 올립니다.
+# 보안 문제가 있는 버전은 저장소 설정의 "Dependabot security updates"가 따로 바로 알려 줍니다.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5

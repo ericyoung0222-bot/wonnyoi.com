@@ -21,7 +21,7 @@ Cloudflare Workers(코드) + Static Assets(화면 파일) + D1(DB)로 동작합�
 
 ## 로컬에서 실행
 
-Node 22.12 이상이 필요합니다.
+Node 22.13 이상이 필요합니다.
 
 ```
 npm install
@@ -33,14 +33,15 @@ npm run dev
 
 ## 테스트
 
-`npm run dev`가 떠 있는 상태에서 실행합니다.
+첫 줄(오프라인)만 빼고 `npm run dev`가 떠 있는 상태에서 실행합니다.
 
 | 명령 | 내용 |
 |---|---|
-| `node tests/api-attack.mjs` | API 공격 104가지. 모의 카카오·구글·Turnstile·Access 서버를 스스로 띄웁니다 |
-| `node tests/browser-attack.mjs` | 실제 브라우저(Edge)로 로그인·글쓰기·편지·관리자 화면을 눌러 보며 저장형 XSS 확인 |
+| `node tests/offline-attack.mjs` | 서버 없이 실행. 실서비스 설정, 긴급 차단 스위치, 시간이 흘러야 드러나는 제한을 확인 (19가지) |
+| `node tests/api-attack.mjs` | API 공격 152가지. 모의 카카오·구글·Turnstile·Access 서버를 스스로 띄웁니다 |
+| `node tests/browser-attack.mjs` | 실제 브라우저(Edge)로 로그인·글쓰기·편지·관리자 화면을 눌러 보며 저장형 XSS와 화면 동작 확인 (34가지) |
 | `node tests/home-attack.cjs` | 소개 페이지에 대한 주입·프레임 공격 |
-| `npm test` | 위 셋을 차례로 |
+| `npm test` | 위 넷을 차례로 |
 | `npm run test:live` | 실서버에서 로그인 없이 할 수 있는 공격과 응답 헤더 검사 |
 | `npm run check:secrets` | git에 올라가는 파일에 비밀값이 없는지 검사. **커밋 전에 실행** |
 
@@ -69,7 +70,7 @@ npm run dev
 
 1. 터미널에서 로그인: `npx wrangler login`
 2. DB 만들기: `npx wrangler d1 create wonnyoi` → 출력된 `database_id`를 `wrangler.jsonc`에 넣습니다 (비밀값 아님)
-3. 스키마 적용: `npm run db:remote`
+3. 스키마 적용: `npm run db:remote` (`migrations/`의 파일을 순서대로 적용합니다)
 4. **Turnstile**: Cloudflare 대시보드 → **Turnstile** → **Add widget** → 호스트 이름 `wonnyoi.com`, 모드 Managed. Site Key가 `TURNSTILE_SITE_KEY`, Secret Key가 `TURNSTILE_SECRET`입니다
 5. **Access**: **Zero Trust** → **Integrations > Identity providers**에 **One-time PIN** 추가 → **Access controls > Applications > Create new application > Self-hosted**
    - 공개 호스트 이름 두 개: 도메인 `wonnyoi.com` + 경로 `admin`, 도메인 `wonnyoi.com` + 경로 `api/admin`
@@ -100,18 +101,42 @@ node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
 
 ### 5. 배포와 주소 전환
 
-1. `npm run deploy` → `wonnyoi.<계정>.workers.dev` 주소에서 먼저 확인
-2. Cloudflare DNS에서 `wonnyoi.com`의 기존 CNAME 레코드(`ericyoung0222-bot.github.io`) 삭제
-3. `wrangler.jsonc`에 `"routes": [{ "pattern": "wonnyoi.com", "custom_domain": true }]` 추가 후 다시 `npm run deploy`
-4. GitHub 저장소 Settings → Pages에서 Pages 끄기
-5. `npm run test:live`로 확인
+**순서를 지켜야 합니다.** `feat/guestbook`을 `main`에 합치는 것은 맨 마지막(4번 뒤)입니다. GitHub Pages가 켜진 채로 합치면 Pages가 저장소 맨 위 폴더를 그대로 내보내서, 첫 화면이 404가 되고 `src/`·`migrations/`가 사이트에 노출됩니다.
 
-2~3번 사이 몇 분 동안은 사이트가 열리지 않습니다.
+1. `feat/guestbook` 브랜치에서 `npm run deploy` → 오류 없이 끝나는지만 확인 (workers.dev 주소는 Access를 거치지 않아 꺼 두었으므로, 이 단계에서는 아직 접속할 주소가 없습니다)
+2. Cloudflare **Rules → Transform Rules → Modify Response Header**의 "Security headers" 규칙을 둘로 나눕니다. 지금 규칙은 모든 호스트에 같은 헤더를 붙이는데, Worker가 직접 붙이는 값과 다릅니다. 이 규칙은 Worker의 응답에도 적용되므로, 그대로 두면 Worker의 더 엄격한 값이 덮이거나 같은 헤더가 두 번 붙습니다(전환 뒤 6번에서 실제 응답으로 확인합니다).
+   - `music.wonnyoi.com`용: 조건 `http.host eq "music.wonnyoi.com"`, 값은 지금 그대로 (곡찾기의 구글 로그인 팝업 때문에 `Cross-Origin-Opener-Policy: same-origin-allow-popups`가 필요합니다)
+   - `wonnyoi.com`용: 조건 `http.host eq "wonnyoi.com"`, 모두 **Set static**으로, `Cross-Origin-Opener-Policy`는 `same-origin`, `Content-Security-Policy` 줄은 뺍니다 (화면과 API가 각자 더 엄격한 값을 붙입니다)
+   - 규칙을 통째로 지우면 안 됩니다. 곡찾기는 모든 보안 헤더를 이 규칙에서 받습니다.
+3. Cloudflare DNS에서 `wonnyoi.com`의 기존 CNAME 레코드(`ericyoung0222-bot.github.io`) 삭제 → 바로 이어서 `wrangler.jsonc`에 `"routes": [{ "pattern": "wonnyoi.com", "custom_domain": true }]` 추가 후 `npm run deploy`. 이 사이 몇 분 동안은 사이트가 열리지 않습니다.
+   - DNS의 `_github-pages-challenge-…` TXT 레코드는 지우지 않습니다. 곡찾기(`music.wonnyoi.com`)가 계속 GitHub Pages에 있어서 필요합니다.
+4. GitHub 저장소 Settings → Pages에서 Pages 끄기 (Source를 None으로)
+5. `feat/guestbook`을 `main`에 합치기
+6. `npm run test:live`로 확인하고, 응답 헤더를 직접 봅니다: `curl -sI https://wonnyoi.com/`, `curl -sI https://wonnyoi.com/api/config`에서 `cross-origin-opener-policy: same-origin`이 한 줄만 나오고, API 응답의 `content-security-policy`가 `default-src 'none'`으로 시작해야 합니다.
+
+### 6. 주인 계정 표시
+
+배포 뒤 한 번만 합니다.
+
+1. `https://wonnyoi.com/login`에서 내 카카오(또는 구글)로 로그인
+2. 같은 브라우저로 `https://wonnyoi.com/admin` → 맨 아래 **주인 계정** → **지금 로그인한 계정을 주인으로 표시**
+3. 이제 방명록의 내 글에만 "주인" 배지가 붙고, `원영`·`신원영`·`관리자` 같은 이름은 이 계정만 쓸 수 있습니다. `/account`에서 닉네임을 정합니다.
 
 ## 운영
 
-- **글쓰기 긴급 차단:** Cloudflare 대시보드 → Workers → `wonnyoi` → Settings → Variables에서 `WRITES_ENABLED`(새 글·편지)나 `SIGNUPS_ENABLED`(새 가입)를 `false`로 바꿉니다. 복무 중에도 휴대폰으로 바꿀 수 있습니다.
-- **기록 보기:** Workers → `wonnyoi` → Logs. 로그인 실패, 권한 거부, 횟수 초과 같은 보안 사건은 `security_event`로 남습니다. IP는 해시로만 남고 90일 뒤 지워집니다.
+- **긴급 차단:** Cloudflare 대시보드 → Workers → `wonnyoi` → Settings → Variables에서 아래 값을 `false`로 바꿉니다. 복무 중에도 휴대폰으로 바꿀 수 있습니다.
+
+  | 값 | 끄면 막히는 것 |
+  |---|---|
+  | `WRITES_ENABLED` | 새 글·편지·수정·닉네임 변경. 보안 기록도 DB 대신 로그에만 남깁니다 |
+  | `SIGNUPS_ENABLED` | 새 가입, 로그인 방식 연결 |
+  | `LOGINS_ENABLED` | 로그인 자체. 이미 로그인한 사람은 그대로 쓸 수 있습니다 |
+
+  누군가 요청을 퍼부어 DB 쓰기 한도를 깎는 것 같으면 셋 다 끕니다. 그러면 DB에 쓰는 길이 로그인한 사람의 로그아웃·삭제만 남습니다.
+- **무료 요금제의 한계:** Worker 호출은 하루 10만 번, D1 쓰기는 하루 10만 행입니다. 코드가 거부한 요청도 Worker 호출로는 세어지므로, 누군가 하루 종일 초당 1~2회씩 보내면 그날(UTC 자정까지) 방명록·편지·로그인이 멈출 수 있습니다. 소개 페이지는 Worker를 거치지 않아 계속 열립니다. 확실히 막으려면 Workers Paid(월 5달러)로 올립니다.
+- **기록 보기:** Workers → `wonnyoi` → Logs. 로그인 실패, 권한 거부, 횟수 초과 같은 보안 사건은 `security_event`로 남습니다. DB(`security_events` 표)에는 종류별로 1분 10건·하루 40건까지만 남기고(로그인 방식 연결·해제, 계정 삭제, 주인 지정은 항상 남김), IP는 해시로만 남고 90일 뒤 지워집니다.
+- **모르는 로그인 방식이 연결됐을 때:** 로그아웃한 뒤 다시 로그인하고(연결·해제는 로그인 후 10분 안에만 됩니다) `/account`에서 연결 날짜를 보고 해제합니다. 해제하면 그 방식으로 로그인해 둔 기기가 모두 끊기고, 하루 동안은 새 방식을 연결할 수 없습니다. 처음 가입한 방식은 해제할 수 없습니다.
+- **코드를 고쳐 다시 배포할 때:** `migrations/`에 새 파일이 있으면 `npm run db:remote`를 먼저 하고 바로 `npm run deploy`를 합니다. 그 사이 잠깐은 로그인·글쓰기가 실패할 수 있습니다.
 - **백업:** `npx wrangler d1 export wonnyoi --remote --output backup.sql`. 편지 본문은 암호문으로 들어 있어 `LETTER_KEY`가 있어야 읽힙니다.
 - **되돌리기:** `npx wrangler d1 time-travel restore wonnyoi --timestamp=<시각>`. 무료 요금제는 최근 7일까지입니다. 현재 내용을 덮어쓰니 먼저 백업합니다.
 - **받은 편지 PDF:** `https://wonnyoi.com/admin` → **전체 편지 PDF로 내보내기** → 인쇄 창에서 "PDF로 저장".
@@ -131,12 +156,19 @@ node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
 |---|---|
 | 화면 | 페이지마다 CSP(`default-src 'none'`), Trusted Types 강제, 글자는 `textContent`로만 표시 |
 | 응답 헤더 | HSTS, `frame-ancestors 'none'`, `X-Frame-Options`, `nosniff`, `Referrer-Policy`, `Permissions-Policy`, COOP, CORP |
-| 로그인 | 카카오·구글 OAuth(state + PKCE + nonce), 고정된 리다이렉트 주소, 이 사이트 안의 경로로만 이동 |
-| 세션 | `__Host-` 쿠키(HttpOnly, Secure, SameSite=Lax), DB에는 해시만, 로그인할 때마다 새로 발급 |
+| 로그인 | 카카오·구글 OAuth(state + PKCE + nonce), 고정된 리다이렉트 주소, 이 사이트 안의 경로로만 이동. 진행 상태는 암호화한 쿠키에만 두어 로그인 전에는 DB에 쓰지 않음 |
+| 세션 | `__Host-` 쿠키(HttpOnly, Secure, SameSite=Lax), DB에는 해시만, 로그인할 때마다 새로 발급, 계정당 5개까지 |
+| 계정 | 다른 로그인 방식 연결은 로그인 후 10분 안에만, 연결 해제 가능(처음 방식 제외), 연결·해제 기록 |
+| 사칭 | 닉네임 옆 계정 표식, 주인 글에만 배지, `#`와 주인·관리자 이름은 닉네임에 불가, 편지에는 보낼 때의 이름 저장 |
 | CSRF | Origin·Sec-Fetch-Site 검사 + 세션에 묶인 토큰 헤더 + JSON 본문만 |
 | 권한 | 모든 쓰기에서 로그인과 글 주인을 SQL 조건으로 확인, 글 ID는 128비트 난수 |
 | 편지 | AES-256-GCM 암호화, 개봉일 전에는 관리자에게도 본문을 내보내지 않음 |
 | 관리자 | Cloudflare Access + Worker가 토큰 서명·대상·만료·이메일을 직접 검증 |
-| 남용 | Turnstile, IP·계정 기준 횟수 제한, 본문 16KB 제한 |
+| 남용 | Turnstile, IP·계정 기준 횟수 제한(로그인 전 요청은 DB를 쓰지 않고 메모리에서 계산), 가입·삭제 되풀이 제한, 본문 16KB·줄 수 제한 |
+| 화면 동작 | 삭제는 누르지 않고 2~3초 기다린 뒤 다시 눌러야 실행(더블클릭·연타 방지), 계정 삭제는 닉네임 입력 + 로그인 후 10분 안, 뒤로 가기·다른 탭에 이전 사람의 화면이 남지 않음 |
+| 다른 사이트발 요청 | 다른 사이트가 방문자의 브라우저로 보낸 API 요청은 세지 않고 거부(방문자의 횟수 한도를 대신 채워 잠그는 것 방지) |
+| DNS | DNSSEC(응답 위조 방지), CAA(인증서 발급 기관 제한), SPF `-all`·DMARC `reject`·빈 DKIM(이 도메인 이름으로 메일 사칭 방지) |
+
+직접 해 본 공격과 결과는 [docs/ATTACKS.md](docs/ATTACKS.md)에 있습니다.
 
 보안 문제 제보: `/.well-known/security.txt`
