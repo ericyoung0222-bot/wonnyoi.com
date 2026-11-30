@@ -865,6 +865,36 @@ textarea.field__input {
   white-space: pre-wrap;
 }
 
+/* 글이 자기 칸 밖으로 번지거나(겹쳐 쌓는 글자) 화면을 길게 차지하지(줄바꿈 도배) 못하게 합니다. */
+.entry {
+  overflow: clip;
+}
+
+.entry__body {
+  max-height: 24em;
+  overflow-y: auto;
+}
+
+/* 계정마다 고정된 표식과 주인 배지. 닉네임과 다른 모양이라 닉네임 글자로는 흉내 낼 수 없습니다. */
+.entry__mark {
+  font-size: 0.75rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.entry__owner {
+  padding: 0 0.5rem;
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: var(--accent);
+}
+
+.entry__sender {
+  font-weight: 700;
+}
+
 .entry__tools {
   display: flex;
   flex-wrap: wrap;

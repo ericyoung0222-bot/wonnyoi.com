@@ -117,7 +117,67 @@ export async function api(method, path, body, extraHeaders = {}) {
   return payload.data ?? null;
 }
 
-export const errorText = (error) => ERROR_MESSAGES[error?.code] ?? ERROR_MESSAGES.server;
+// 표에 직접 적어 둔 이름만 찾습니다('constructor' 같은 기본 속성 이름이 문구로 나오지 않게).
+export const lookup = (table, key) => (typeof key === 'string' && Object.hasOwn(table, key) ? table[key] : undefined);
+export const errorText = (error) => lookup(ERROR_MESSAGES, error?.code) ?? ERROR_MESSAGES.server;
+
+// 뒤로 가기로 예전 화면이 그대로 되살아나면(브라우저의 뒤로-앞으로 캐시) 새로 불러옵니다.
+// 로그아웃한 뒤에 이전 사람의 닉네임·목록이 다시 보이지 않게 하기 위해서입니다.
+window.addEventListener('pageshow', (event) => {
+  if (event.persisted) window.location.reload();
+});
+
+/* ---------- 되돌릴 수 없는 버튼 ---------- */
+
+// 확인을 기다리는 버튼들. 다른 창으로 갔다 오면 모두 처음 상태로 돌립니다.
+const armedButtons = new Set();
+const disarmAll = () => {
+  for (const disarm of [...armedButtons]) disarm();
+};
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) disarmAll();
+});
+window.addEventListener('blur', disarmAll);
+
+// 한 번 누르면 확인 문구로 바뀌고, 잠깐(기본 2초) 눌리지 않다가 다시 눌러야 실행됩니다.
+// 더블클릭이나 연달아 누른 클릭으로는 실행되지 않습니다(다른 사이트가 "빨리 세 번 누르세요"로 유도하는 것도 막음).
+// 확인하지 않고 10초가 지나면 처음 상태로 돌아갑니다.
+export function confirmClick(button, armedLabel, run, { delay = 2000, timeout = 10000 } = {}) {
+  const original = [...button.childNodes].map((node) => node.cloneNode(true));
+  let armedAt = 0;
+  let timer = 0;
+  let enableTimer = 0;
+  const disarm = () => {
+    window.clearTimeout(timer);
+    window.clearTimeout(enableTimer);
+    armedButtons.delete(disarm);
+    armedAt = 0;
+    button.disabled = false;
+    button.replaceChildren(...original.map((node) => node.cloneNode(true)));
+  };
+  button.addEventListener('click', async (event) => {
+    if (armedAt === 0) {
+      armedAt = Date.now();
+      armedButtons.add(disarm);
+      fill(button, armedLabel);
+      button.disabled = true;
+      enableTimer = window.setTimeout(() => {
+        if (armedAt !== 0) button.disabled = false;
+      }, delay);
+      timer = window.setTimeout(disarm, timeout);
+      return;
+    }
+    if (Date.now() - armedAt < delay || event.detail > 1) return;
+    window.clearTimeout(timer);
+    armedButtons.delete(disarm);
+    button.disabled = true;
+    try {
+      await run();
+    } finally {
+      if (button.isConnected) disarm();
+    }
+  });
+}
 
 /* ---------- 화면 조각 ---------- */
 

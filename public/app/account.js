@@ -1,8 +1,9 @@
-// 로그인 화면과 계정 화면(닉네임 수정, 로그인 방식 연결, 로그아웃, 계정 삭제).
-import { $, api, el, errorText, fill, loadMe, showStatus, t } from './common.js';
+// 로그인 화면과 계정 화면(닉네임 수정, 로그인 방식 연결·해제, 로그아웃, 계정 삭제).
+import { $, api, confirmClick, el, errorText, fill, formatDate, loadMe, lookup, showStatus, t } from './common.js';
 import { LOGIN_ERRORS } from './messages.js';
 
 const PROVIDER_NAMES = { kakao: t('카카오', 'Kakao'), google: t('구글', 'Google') };
+const providerName = (name) => lookup(PROVIDER_NAMES, name) ?? t(String(name), String(name));
 const page = document.body.dataset.page;
 const params = new URLSearchParams(window.location.search);
 
@@ -17,7 +18,7 @@ async function providerButtons(container, makeHref, label) {
   const buttons = config.providers.map((name) => {
     const link = el('a', `btn btn--wide btn--${name}`);
     link.href = makeHref(name);
-    fill(link, label(PROVIDER_NAMES[name] ?? t(name, name)));
+    fill(link, label(providerName(name)));
     return link;
   });
   container.replaceChildren(...buttons);
@@ -26,7 +27,8 @@ async function providerButtons(container, makeHref, label) {
 
 async function loginPage() {
   const status = $('status');
-  const reason = LOGIN_ERRORS[params.get('error')];
+  // 주소의 error 값은 정해 둔 이름일 때만 문구로 바꿉니다.
+  const reason = lookup(LOGIN_ERRORS, params.get('error'));
   if (reason) showStatus(status, reason, 'error');
   let user = null;
   try {
@@ -43,7 +45,44 @@ async function loginPage() {
     (name) => `/api/auth/${name}/start?next=${encodeURIComponent(nextPath())}`,
     (name) => t(`${name.ko}로 로그인`, `Continue with ${name.en}`),
   );
-  if (providers.length === 0) showStatus(status, t('지금은 로그인을 준비하고 있어요.', 'Sign-in is not available yet.'), 'info');
+  if (providers.length === 0 && !reason) showStatus(status, t('지금은 로그인을 준비하고 있어요.', 'Sign-in is not available yet.'), 'info');
+}
+
+// 연결된 로그인 방식(언제 연결했는지 함께)과, 연결·해제 버튼.
+async function renderLinked(user, status) {
+  $('linked').replaceChildren(
+    ...user.linked.map((item) => {
+      const name = providerName(item.provider);
+      const date = formatDate(item.linkedAt);
+      const label = item.removable ? t(`${name.ko} · ${date} 연결`, `${name.en} · linked ${date}`) : t(`${name.ko} · 처음 가입한 방식`, `${name.en} · joined with this`);
+      return fill(el('li', 'tag'), label);
+    }),
+  );
+  const config = await api('GET', '/api/config');
+  const missing = config.providers.filter((name) => !user.providers.includes(name));
+  const buttons = missing.map((name) => {
+    const link = el('a', 'btn btn--quiet');
+    link.href = `/api/auth/${name}/start?link=1`;
+    fill(link, t(`${providerName(name).ko} 로그인 연결`, `Link ${providerName(name).en}`));
+    return link;
+  });
+  for (const item of user.linked.filter((entry) => entry.removable)) {
+    const name = providerName(item.provider);
+    const unlink = fill(el('button', 'btn btn--quiet'), t(`${name.ko} 연결 해제`, `Unlink ${name.en}`));
+    unlink.type = 'button';
+    confirmClick(unlink, t('정말 해제', 'Confirm unlink'), async () => {
+      try {
+        await api('DELETE', `/api/me/identities/${item.provider}`);
+        const fresh = await loadMe(true);
+        await renderLinked(fresh, status);
+        showStatus(status, t('연결을 해제했어요. 그 방식으로 로그인해 둔 다른 기기는 모두 로그아웃됐어요.', 'Unlinked. Other devices signed in with it were signed out.'), 'ok');
+      } catch (error) {
+        showStatus(status, errorText(error), 'error');
+      }
+    });
+    buttons.push(unlink);
+  }
+  $('link-buttons').replaceChildren(...buttons);
 }
 
 async function accountPage() {
@@ -66,6 +105,12 @@ async function accountPage() {
     showStatus(status, t('가입됐어요. 방명록에 보일 닉네임을 정해 주세요.', 'You are signed up. Choose the nickname shown in the guestbook.'), 'info');
     nickname.focus();
     nickname.select();
+  } else if (params.get('notice') === 'relogin') {
+    showStatus(
+      status,
+      t('다른 로그인 방식은 로그인한 지 10분 안에만 연결할 수 있어요. 로그아웃한 뒤 다시 로그인하고 바로 연결해 주세요.', 'You can link another sign-in method only within 10 minutes of signing in. Sign out, sign in again, then link it right away.'),
+      'info',
+    );
   }
 
   $('nickname-form').addEventListener('submit', async (event) => {
@@ -84,19 +129,7 @@ async function accountPage() {
     }
   });
 
-  // 연결된 로그인 방식과, 아직 연결하지 않은 방식의 연결 버튼.
-  const linked = $('linked');
-  linked.replaceChildren(...user.providers.map((name) => fill(el('li', 'tag'), PROVIDER_NAMES[name] ?? t(name, name))));
-  const config = await api('GET', '/api/config');
-  const missing = config.providers.filter((name) => !user.providers.includes(name));
-  $('link-buttons').replaceChildren(
-    ...missing.map((name) => {
-      const link = el('a', 'btn btn--quiet');
-      link.href = `/api/auth/${name}/start?link=1`;
-      fill(link, t(`${PROVIDER_NAMES[name].ko} 로그인 연결`, `Link ${PROVIDER_NAMES[name].en}`));
-      return link;
-    }),
-  );
+  await renderLinked(user, status);
 
   $('logout').addEventListener('click', async () => {
     try {
@@ -107,23 +140,20 @@ async function accountPage() {
     }
   });
 
-  // 계정 삭제는 한 번 더 눌러야 실행됩니다.
-  const remove = $('delete');
-  remove.addEventListener('click', async () => {
-    if (remove.dataset.armed !== '1') {
-      remove.dataset.armed = '1';
-      fill(remove, t('되돌릴 수 없어요. 정말 삭제', 'This cannot be undone. Delete'));
-      return;
-    }
-    remove.disabled = true;
-    try {
-      await api('DELETE', '/api/me');
-      window.location.replace('/');
-    } catch (error) {
-      remove.disabled = false;
-      showStatus(status, errorText(error), 'error');
-    }
-  });
+  // 계정 삭제는 한 번 누른 뒤 3초가 지나 다시 눌러야 실행됩니다(더블클릭으로는 지워지지 않음).
+  confirmClick(
+    $('delete'),
+    t('되돌릴 수 없어요. 3초 뒤 다시 누르면 삭제', 'This cannot be undone. Press again in 3 seconds'),
+    async () => {
+      try {
+        await api('DELETE', '/api/me');
+        window.location.replace('/');
+      } catch (error) {
+        showStatus(status, errorText(error), 'error');
+      }
+    },
+    { delay: 3000 },
+  );
 }
 
 if (page === 'login') await loginPage();

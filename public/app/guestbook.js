@@ -1,5 +1,5 @@
 // 방명록: 누구나 읽고, 로그인한 사람만 씁니다. 내 글은 수정·삭제할 수 있습니다.
-import { $, api, bindCounter, el, errorText, fill, formatTime, mountTurnstile, renderAccountLink, showStatus, t } from './common.js';
+import { $, api, bindCounter, confirmClick, el, errorText, fill, formatTime, mountTurnstile, renderAccountLink, showStatus, t } from './common.js';
 
 const MAX = 300;
 const list = $('list');
@@ -18,6 +18,10 @@ function renderItem(item) {
   const node = el('li', 'entry');
   const head = el('div', 'entry__head');
   head.append(el('span', 'entry__name', item.nickname));
+  // 닉네임은 누구나 같은 이름으로 정할 수 있어서, 계정마다 고정된 표식을 따로 붙입니다.
+  // 주인 배지는 서버가 주인 계정이라고 알려 준 글에만 붙습니다(닉네임으로는 흉내 낼 수 없음).
+  if (item.owner) head.append(fill(el('span', 'entry__owner'), t('주인', 'Owner')));
+  if (item.mark) head.append(el('span', 'entry__mark', `#${item.mark}`));
   const time = el('time', 'entry__time', formatTime(item.createdAt));
   time.dateTime = new Date(item.createdAt * 1000).toISOString();
   head.append(time);
@@ -36,18 +40,12 @@ function renderItem(item) {
     node.append(tools);
 
     edit.addEventListener('click', () => startEdit(node, item, body, tools));
-    remove.addEventListener('click', async () => {
-      if (remove.dataset.armed !== '1') {
-        remove.dataset.armed = '1';
-        fill(remove, t('정말 삭제', 'Confirm delete'));
-        return;
-      }
-      remove.disabled = true;
+    // 한 번 누른 뒤 2초가 지나 다시 눌러야 지워집니다(더블클릭으로는 지워지지 않음).
+    confirmClick(remove, t('정말 삭제', 'Confirm delete'), async () => {
       try {
         await api('DELETE', `/api/guestbook/${item.id}`);
         node.remove();
       } catch (error) {
-        remove.disabled = false;
         showStatus(listStatus, errorText(error), 'error');
       }
     });
@@ -59,6 +57,7 @@ function startEdit(node, item, body, tools) {
   const area = el('textarea', 'field__input');
   area.rows = 4;
   area.maxLength = MAX * 2;
+  area.autocomplete = 'off';
   area.value = item.body;
   const counter = el('span', 'field__count');
   const save = fill(el('button', 'btn'), t('저장', 'Save'));

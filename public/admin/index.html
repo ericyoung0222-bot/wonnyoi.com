@@ -10,8 +10,8 @@
   <meta name="referrer" content="same-origin">
   <meta name="robots" content="noindex">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/style.css?v=20261130b">
-  <script type="module" src="/app/admin.js?v=20261130b"></script>
+  <link rel="stylesheet" href="/style.css?v=20261130c">
+  <script type="module" src="/app/admin.js?v=20261130c"></script>
 </head>
 <body data-page="admin">
   <a class="skip" href="#main"><span class="t-ko">본문으로 건너뛰기</span><span class="t-en" lang="en">Skip to content</span></a>
@@ -38,11 +38,20 @@
 
       <section data-js="letters">
         <ul class="entries no-print" data-js="letter-list"></ul>
+        <button class="btn btn--quiet btn--wide no-print" type="button" data-js="letters-more" hidden>더 보기</button>
         <article class="card letter" data-js="reader" hidden></article>
       </section>
 
       <section class="no-print" data-js="guestbook" hidden>
         <ul class="entries" data-js="guestbook-list"></ul>
+        <button class="btn btn--quiet btn--wide" type="button" data-js="guestbook-more" hidden>더 보기</button>
+      </section>
+
+      <section class="card no-print">
+        <h2 class="card__name">주인 계정</h2>
+        <p class="field__hint" data-js="owner-now"></p>
+        <p class="field__hint">방명록에서 주인 계정의 글에만 "주인" 배지가 붙어요. 이 브라우저로 방명록에 로그인한 뒤 아래 버튼을 누르면 그 계정이 주인으로 표시돼요.</p>
+        <button class="btn btn--quiet" type="button" data-js="owner-set">지금 로그인한 계정을 주인으로 표시</button>
       </section>
 
       <section class="print-only" data-js="print"></section>
