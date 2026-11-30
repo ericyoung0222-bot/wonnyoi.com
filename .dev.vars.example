@@ -1,0 +1,21 @@
+# 로컬 개발용 설정 예시. 이 파일을 .dev.vars 로 복사해서 씁니다(.dev.vars 는 git에 올라가지 않습니다).
+# 실제 서비스 값은 여기에 넣지 않습니다. 서비스 비밀값은 `wrangler secret put` 으로만 넣습니다.
+APP_ORIGIN=http://localhost:8787
+SESSION_SECRET=<무작위 32바이트>
+LETTER_KEY=<무작위 32바이트>
+TURNSTILE_SITE_KEY=1x00000000000000000000AA
+TURNSTILE_SECRET=<Turnstile 테스트 키>
+TURNSTILE_VERIFY_URL=http://127.0.0.1:8799/turnstile/siteverify
+KAKAO_CLIENT_ID=test-kakao-client
+KAKAO_CLIENT_SECRET=<test-kakao-secret>
+KAKAO_AUTH_URL=http://127.0.0.1:8799/kakao/authorize
+KAKAO_TOKEN_URL=http://127.0.0.1:8799/kakao/token
+KAKAO_USER_URL=http://127.0.0.1:8799/kakao/user
+GOOGLE_CLIENT_ID=test-google-client
+GOOGLE_CLIENT_SECRET=<test-google-secret>
+GOOGLE_AUTH_URL=http://127.0.0.1:8799/google/authorize
+GOOGLE_TOKEN_URL=http://127.0.0.1:8799/google/token
+ACCESS_TEAM_DOMAIN=http://127.0.0.1:8799
+ACCESS_CERTS_URL=http://127.0.0.1:8799/cdn-cgi/access/certs
+ACCESS_AUD=test-aud-tag
+ADMIN_EMAIL=admin@example.test
