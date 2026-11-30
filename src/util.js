@@ -126,11 +126,14 @@ export async function readJson(request, maxBytes = MAX_BODY_BYTES) {
 
 // 받지 않는 글자(코드 번호 범위): 제어 문자, 글자 방향을 뒤집는 문자, 보이지 않는 채움 문자.
 // 눈에 보이지 않는 글자라서 소스에 직접 적지 않고 번호로 적습니다.
+// 0x2800(점자 빈칸)·0xfffc·0x1d159는 기호로 분류되지만 화면에는 빈칸으로 보입니다.
+// 0xe0000~0xe007f(태그 문자)는 보이지 않으면서 결합 문자 사이에 끼워 검사를 피하는 데 쓰입니다.
 const FORBIDDEN_RANGES = [
   [0x00, 0x08], [0x0b, 0x0c], [0x0e, 0x1f], [0x7f, 0x9f], [0xad, 0xad], [0x61c, 0x61c],
   [0x115f, 0x1160], [0x17b4, 0x17b5], [0x180e, 0x180e], [0x200b, 0x200c], [0x200e, 0x200f],
-  [0x202a, 0x202e], [0x2060, 0x2064], [0x2066, 0x206f], [0x3164, 0x3164], [0xfeff, 0xfeff],
-  [0xffa0, 0xffa0], [0xfff9, 0xfffb],
+  [0x202a, 0x202e], [0x2060, 0x206f], [0x2800, 0x2800], [0x3164, 0x3164], [0xfdd0, 0xfdef],
+  [0xfeff, 0xfeff], [0xffa0, 0xffa0], [0xfff9, 0xfffc], [0xfffe, 0xffff], [0x1d159, 0x1d159],
+  [0xe0000, 0xe007f],
 ];
 
 export function hasForbiddenChar(text) {
@@ -141,12 +144,19 @@ export function hasForbiddenChar(text) {
   return false;
 }
 // 글자 위에 겹쳐 쌓이는 결합 문자가 3개 이상 이어지면 받지 않습니다(옆 글을 덮는 장난 방지).
+// 보이지 않는 서식 문자를 사이에 끼워 피하지 못하게, 서식 문자를 뺀 글자로 검사합니다.
 const STACKED_MARKS = /\p{M}{3,}/u;
-// 눈에 보이는 글자가 하나는 있어야 합니다.
-const VISIBLE_CHAR = /[^\p{M}\p{Cf}\p{Z}\s]/u;
+const FORMAT_CHARS = /\p{Cf}/gu;
+// 눈에 보이는 글자(문자·숫자·문장 부호·기호)가 하나는 있어야 합니다.
+const VISIBLE_CHAR = /[\p{L}\p{N}\p{P}\p{S}]/u;
+
+// 금지 글자가 없고, 겹쳐 쌓는 글자가 없고, 보이는 글자가 있는지.
+export function isCleanText(text) {
+  return !hasForbiddenChar(text) && !STACKED_MARKS.test(text.replace(FORMAT_CHARS, '')) && VISIBLE_CHAR.test(text);
+}
 
 // 허용한 필드 하나를 글자로 읽습니다. 다른 필드는 아예 보지 않습니다.
-export function readText(source, field, { min = 1, max, multiline = false }) {
+export function readText(source, field, { min = 1, max, multiline = false, maxLines = 0 }) {
   const raw = Object.prototype.hasOwnProperty.call(source, field) ? source[field] : undefined;
   if (typeof raw !== 'string') throw invalid();
   if (raw.length > max * 4 + 64) throw invalid();
@@ -158,10 +168,42 @@ export function readText(source, field, { min = 1, max, multiline = false }) {
     text = text.replace(/\s+/g, ' ');
   }
   text = text.trim();
-  if (hasForbiddenChar(text) || STACKED_MARKS.test(text) || !VISIBLE_CHAR.test(text)) throw invalid();
+  if (!isCleanText(text)) throw invalid();
   const length = [...text].length;
   if (length < min || length > max) throw invalid();
+  // 한 글자씩 줄을 바꿔 화면을 길게 차지하는 글을 막습니다.
+  if (maxLines > 0 && text.split('\n').length > maxLines) throw new HttpError(400, 'too_many_lines');
   return text;
+}
+
+/* ---------- 닉네임 ---------- */
+
+// '#'(전각·작은 모양 포함)은 닉네임에 쓸 수 없습니다. 이름 옆에 붙는 계정 표식(#abc123)을 흉내 내지 못하게 합니다.
+const NICKNAME_DENY = new RegExp(`[#${String.fromCodePoint(0xff03, 0xfe5f)}]`, 'u');
+// 사이트 주인이나 관리자로 보이는 이름. 주인으로 표시된 계정만 쓸 수 있습니다.
+const RESERVED_NAMES = new Set(['신원영', '원영', 'wonyoung', 'shinwonyoung', 'wonnyoi', '관리자', '운영자', 'admin', 'administrator']);
+
+export const isReservedName = (text) => RESERVED_NAMES.has(text.toLowerCase().replace(/[\s._-]+/g, ''));
+
+export function isValidNickname(text, { owner = false } = {}) {
+  const length = [...text].length;
+  if (length < 1 || length > 20) return false;
+  if (!isCleanText(text) || NICKNAME_DENY.test(text)) return false;
+  return owner || !isReservedName(text);
+}
+
+export function readNickname(source, field, options) {
+  const text = readText(source, field, { min: 1, max: 20 });
+  if (!isValidNickname(text, options)) throw new HttpError(400, 'nickname');
+  return text;
+}
+
+// 로그인 서비스가 준 닉네임을 같은 규칙에 맞게 다듬습니다. 맞출 수 없으면 null(기본 이름을 씁니다).
+export function cleanProviderNickname(value) {
+  if (typeof value !== 'string' || value.length > 400) return null;
+  const kept = [...value.normalize('NFC')].filter((char) => !hasForbiddenChar(char) && !NICKNAME_DENY.test(char)).join('');
+  const text = [...kept.replace(/\s+/g, ' ').trim()].slice(0, 20).join('').trim();
+  return isValidNickname(text) ? text : null;
 }
 
 // 'YYYY-MM-DD'(한국 날짜)를 그날 0시의 초 단위 시각으로 바꿉니다. 내일부터 3년 안만 허용합니다.
@@ -203,9 +245,55 @@ export function readCookie(request, name) {
     const item = part.replace(/^[ \t]+/, '');
     const index = item.indexOf('=');
     if (index < 0) continue;
-    if (item.slice(0, index) === name) return item.slice(index + 1).replace(/[ \t]+$/, '');
+    if (item.slice(0, index) !== name) continue;
+    // 끝의 공백은 정규식 대신 직접 떼어 냅니다(공백 수십만 개를 붙여 계산 시간을 늘리는 공격 방지).
+    let end = item.length;
+    while (end > index + 1 && (item[end - 1] === ' ' || item[end - 1] === '\t')) end -= 1;
+    return item.slice(index + 1, end);
   }
   return null;
+}
+
+/* ---------- 쿠키에 담는 암호화된 값 ---------- */
+
+const sealKeys = new Map();
+
+async function sealKey(env, purpose) {
+  const id = `${purpose}:${String(env.SESSION_SECRET)}`;
+  let key = sealKeys.get(id);
+  if (!key) {
+    const raw = await crypto.subtle.digest('SHA-256', encoder.encode(`seal:${id}`));
+    key = await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']);
+    if (sealKeys.size > 8) sealKeys.clear();
+    sealKeys.set(id, key);
+  }
+  return key;
+}
+
+// 서버만 열 수 있는 값으로 만듭니다(AES-256-GCM). 브라우저는 내용을 읽거나 고칠 수 없습니다.
+export async function sealJson(env, purpose, value) {
+  const iv = new Uint8Array(12);
+  crypto.getRandomValues(iv);
+  const data = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: encoder.encode(purpose) }, await sealKey(env, purpose), encoder.encode(JSON.stringify(value)));
+  return `v1.${b64url(iv)}.${b64url(new Uint8Array(data))}`;
+}
+
+// 열 수 없으면(위조·손상·다른 용도) null.
+export async function openJson(env, purpose, text) {
+  if (typeof text !== 'string' || text.length > 2048) return null;
+  const parts = text.split('.');
+  if (parts.length !== 3 || parts[0] !== 'v1') return null;
+  try {
+    const plain = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: fromB64url(parts[1]), additionalData: encoder.encode(purpose) },
+      await sealKey(env, purpose),
+      fromB64url(parts[2]),
+    );
+    const value = JSON.parse(decoder.decode(plain));
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
+  } catch {
+    return null;
+  }
 }
 
 export function buildCookie(env, name, value, maxAge) {
@@ -256,7 +344,8 @@ export function errorResponse(env, error) {
 /* ---------- 접속 주소(IP) ---------- */
 
 // IPv6는 앞 64비트(/64)만 씁니다. 한 사람이 받은 /64 안에서 주소를 바꿔 가며 제한을 피하지 못하게 합니다.
-export function ipKey(ip) {
+// groups=3이면 앞 48비트(/48): 통째로 받은 큰 대역 안에서 /64를 바꿔 가며 피하는 것을 막는 넓은 묶음입니다.
+export function ipKey(ip, groupCount = 4) {
   const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(ip);
   if (mapped) return mapped[1];
   if (!ip.includes(':')) return ip;
@@ -264,13 +353,21 @@ export function ipKey(ip) {
   const left = head ? head.split(':') : [];
   const right = tail ? tail.split(':') : [];
   const groups = ip.includes('::') ? [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right] : left;
-  return `${groups.slice(0, 4).map((group) => group.replace(/^0+(?=.)/, '')).join(':')}::/64`;
+  return `${groups.slice(0, groupCount).map((group) => group.replace(/^0+(?=.)/, '')).join(':')}::/${groupCount * 16}`;
 }
 
 // IP는 그대로 저장하지 않고, 서버 비밀값과 섞은 해시로만 씁니다.
 export async function ipHash(env, request) {
   const ip = request.headers.get('cf-connecting-ip') || 'unknown';
   return (await hmac(String(env.SESSION_SECRET), `ip:${ipKey(ip)}`)).slice(0, 22);
+}
+
+// IPv6 주소의 넓은 묶음(/48) 해시. IPv4면 null(따로 묶을 것이 없음).
+export async function ipWideHash(env, request) {
+  const ip = request.headers.get('cf-connecting-ip') || '';
+  const key = ipKey(ip, 3);
+  if (!key.endsWith('::/48')) return null;
+  return (await hmac(String(env.SESSION_SECRET), `ipw:${key}`)).slice(0, 22);
 }
 
 export const clientIp = (request) => request.headers.get('cf-connecting-ip') || '';

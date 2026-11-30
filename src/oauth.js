@@ -1,10 +1,12 @@
 // 카카오·구글 로그인 (Authorization Code + PKCE + state).
 // 받는 정보는 제공자의 고유 ID(와 카카오 닉네임)뿐이고, 제공자가 준 토큰은 저장하지 않습니다.
-import { forbidden, notFound } from './errors.js';
-import { clearSessionCookie, createSession, destroySession, enforceLimits, getSession, logEvent, sessionCookie } from './store.js';
-import { b64url, buildCookie, cookieConfig, fromB64url, hasForbiddenChar, ipHash, newId, now, randomToken, readCookie, redirect, safeEqual, safeNextPath, sha256Hex } from './util.js';
+import { HttpError, forbidden, notFound } from './errors.js';
+import { allowMemory, createSession, destroySession, enforceLimits, getSession, logEvent, sessionCookie } from './store.js';
+import { b64url, buildCookie, cleanProviderNickname, cookieConfig, fromB64url, newId, now, openJson, randomToken, readCookie, redirect, safeEqual, safeNextPath, sealJson, sha256Hex } from './util.js';
 
 const STATE_TTL = 600;
+// 다른 로그인 방식을 연결하려면 로그인한 지 10분 안이어야 합니다(잠깐 빌린 세션으로 몰래 연결하는 것 방지).
+export const LINK_FRESH = 600;
 const decoder = new TextDecoder();
 
 function providerConfig(env, name) {
@@ -45,31 +47,50 @@ async function pkceChallenge(verifier) {
   return b64url(new Uint8Array(digest));
 }
 
+// IP 기준의 메모리 제한 규칙. wide는 IPv6의 넓은 묶음(/48)이고 한도를 10배로 둡니다.
+const ipRules = (prefix, ip, wide, limit, window) => {
+  const rules = [{ key: `${prefix}:${ip}`, limit, window }];
+  if (wide) rules.push({ key: `${prefix}w:${wide}`, limit: limit * 10, window });
+  return rules;
+};
+
 /* ---------- 로그인 시작 ---------- */
 
-export async function startLogin(env, ctx, request, url, name) {
+// 이 단계는 DB에 아무것도 쓰지 않습니다. 진행 상태(state, PKCE 값, 돌아갈 경로)는 서버만 열 수 있게
+// 암호화해서 쿠키에 담습니다. 로그인하지 않은 요청을 아무리 보내도 DB 쓰기 한도가 줄지 않습니다.
+export async function startLogin(env, ctx, request, url, name, ip, wide) {
   const config = providerConfig(env, name);
   if (!config) throw notFound();
   // 로그인 시작은 사람이 직접 연 페이지 이동이어야 합니다. 다른 사이트가 이미지·프레임·스크립트·링크로
-  // 몰래 부르는 요청은 DB에 아무것도 쓰기 전에 거부합니다(남의 IP 한도를 채우거나 계정 연결을 유도하는 것 방지).
+  // 몰래 부르는 요청은 거부합니다(남의 IP 한도를 채우거나 계정 연결을 유도하는 것 방지).
   const dest = request.headers.get('sec-fetch-dest');
   const site = request.headers.get('sec-fetch-site');
   if ((dest !== null && dest !== 'document') || (site !== null && site !== 'same-origin' && site !== 'none')) throw forbidden();
-  const ip = await ipHash(env, request);
-  await enforceLimits(env, ctx, [{ key: `oauth:${ip}`, limit: 60, window: 600 }], { ip });
+  if (env.LOGINS_ENABLED !== 'true') return redirect(env, '/login?error=closed');
+  if (!allowMemory(ipRules('oauth', ip, wide, 60, 600))) return redirect(env, '/login?error=rate');
 
-  const session = await getSession(env, request);
-  // link=1: 이미 로그인한 사람이 다른 로그인 방식을 자기 계정에 연결할 때.
-  const linkUserId = url.searchParams.get('link') === '1' && session ? session.userId : null;
+  // link=1: 이미 로그인한 사람이 다른 로그인 방식을 자기 계정에 연결할 때. 방금 로그인한 세션이어야 합니다.
+  let linkUserId = null;
+  if (url.searchParams.get('link') === '1') {
+    const session = await getSession(env, request);
+    if (session) {
+      if (now() - session.createdAt > LINK_FRESH) return redirect(env, '/account?notice=relogin');
+      linkUserId = session.userId;
+    }
+  }
 
   const state = randomToken(32);
   const verifier = randomToken(48);
   const nonce = randomToken(16);
-  await env.DB.prepare(
-    'INSERT INTO oauth_states (state_hash, provider, code_verifier, nonce, next_path, link_user_id, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)',
-  )
-    .bind(await sha256Hex(state), name, verifier, nonce, safeNextPath(url.searchParams.get('next')), linkUserId, now() + STATE_TTL)
-    .run();
+  const sealed = await sealJson(env, 'oauth', {
+    s: state,
+    v: verifier,
+    n: nonce,
+    x: safeNextPath(url.searchParams.get('next')),
+    l: linkUserId,
+    p: name,
+    e: now() + STATE_TTL,
+  });
 
   const target = new URL(config.authUrl);
   target.searchParams.set('client_id', config.clientId);
@@ -83,8 +104,8 @@ export async function startLogin(env, ctx, request, url, name) {
     target.searchParams.set('nonce', nonce);
     target.searchParams.set('prompt', 'select_account');
   }
-  // state를 쿠키에도 넣어, 로그인을 시작한 바로 그 브라우저만 마칠 수 있게 합니다(로그인 CSRF 방지).
-  return redirect(env, target.href, [buildCookie(env, cookieConfig(env).oauth, state, STATE_TTL)]);
+  // 이 쿠키를 가진 브라우저, 곧 로그인을 시작한 바로 그 브라우저만 마칠 수 있습니다(로그인 CSRF 방지).
+  return redirect(env, target.href, [buildCookie(env, cookieConfig(env).oauth, sealed, STATE_TTL)]);
 }
 
 /* ---------- 제공자에게서 사용자 확인 ---------- */
@@ -101,20 +122,13 @@ async function postForm(url, fields) {
   return data && typeof data === 'object' ? data : null;
 }
 
-function cleanNickname(value) {
-  if (typeof value !== 'string') return null;
-  const text = [...value.normalize('NFC')].filter((char) => !hasForbiddenChar(char)).join('').replace(/\s+/g, ' ').trim();
-  const chars = [...text].slice(0, 20).join('').trim();
-  return chars.length > 0 ? chars : null;
-}
-
-async function fetchIdentity(env, config, code, row) {
+async function fetchIdentity(env, config, code, pending) {
   const fields = {
     grant_type: 'authorization_code',
     client_id: config.clientId,
     redirect_uri: redirectUri(env, config.name),
     code,
-    code_verifier: row.code_verifier,
+    code_verifier: pending.v,
   };
   if (config.clientSecret) fields.client_secret = config.clientSecret;
   const token = await postForm(config.tokenUrl, fields);
@@ -128,9 +142,13 @@ async function fetchIdentity(env, config, code, row) {
     });
     if (!response.ok) return null;
     const user = await response.json().catch(() => null);
-    const uid = user && (typeof user.id === 'number' || typeof user.id === 'string') ? String(user.id) : '';
-    if (!/^\d{1,20}$/.test(uid)) return null;
-    const nickname = cleanNickname(user.kakao_account?.profile?.nickname) ?? cleanNickname(user.properties?.nickname);
+    // 숫자 ID는 정확히 표현되는 범위(2^53 미만)만 받습니다. 그보다 크면 서로 다른 ID가 같은 수로 읽혀
+    // 남의 계정과 겹칠 수 있습니다.
+    let uid = '';
+    if (typeof user?.id === 'number') uid = Number.isSafeInteger(user.id) ? String(user.id) : '';
+    else if (typeof user?.id === 'string') uid = user.id;
+    if (!/^[1-9]\d{0,19}$/.test(uid)) return null;
+    const nickname = cleanProviderNickname(user.kakao_account?.profile?.nickname) ?? cleanProviderNickname(user.properties?.nickname);
     return { uid, nickname };
   }
 
@@ -148,38 +166,49 @@ async function fetchIdentity(env, config, code, row) {
   if (claims.iss !== 'https://accounts.google.com' && claims.iss !== 'accounts.google.com') return null;
   if (claims.aud !== config.clientId) return null;
   if (typeof claims.exp !== 'number' || claims.exp <= now()) return null;
-  if (typeof claims.nonce !== 'string' || !safeEqual(claims.nonce, row.nonce)) return null;
+  if (typeof claims.nonce !== 'string' || !safeEqual(claims.nonce, pending.n)) return null;
   if (typeof claims.sub !== 'string' || !/^[0-9]{1,255}$/.test(claims.sub)) return null;
   return { uid: claims.sub, nickname: null };
 }
 
+const findIdentity = (env, name, uid) =>
+  env.DB.prepare('SELECT user_id AS userId FROM identities WHERE provider = ?1 AND provider_uid = ?2').bind(name, uid).first();
+
+const randomMark = () => [...crypto.getRandomValues(new Uint8Array(3))].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+
 /* ---------- 로그인 마무리 ---------- */
 
-export async function finishLogin(env, ctx, request, url, name) {
+export async function finishLogin(env, ctx, request, url, name, ip, wide) {
   const config = providerConfig(env, name);
   if (!config) throw notFound();
-  const ip = await ipHash(env, request);
 
   const cookies = cookieConfig(env);
   const clearOauth = buildCookie(env, cookies.oauth, '', 0);
-  const fail = (reason) => {
-    logEvent(env, ctx, 'login_failed', { ip, detail: `${name}:${reason}` });
-    return redirect(env, `/login?error=${reason}`, [clearOauth]);
+  const bounce = (reason) => redirect(env, `/login?error=${reason}`, [clearOauth]);
+  const fail = (reason, userId = null) => {
+    logEvent(env, ctx, 'login_failed', { ip, userId, detail: `${name}:${reason}` });
+    return bounce(reason);
   };
 
-  const state = url.searchParams.get('state') || '';
-  const cookieState = readCookie(request, cookies.oauth) || '';
-  // 형식이 틀리거나 쿠키와 맞지 않는 요청은 DB를 건드리기 전에 거부합니다.
-  if (!/^[A-Za-z0-9_-]{43}$/.test(state) || !safeEqual(state, cookieState)) return fail('state');
-  await enforceLimits(env, ctx, [{ key: `oauth:${ip}`, limit: 60, window: 600 }], { ip });
+  if (env.LOGINS_ENABLED !== 'true') return bounce('closed');
+  if (!allowMemory(ipRules('oauthcb', ip, wide, 30, 600))) return bounce('rate');
 
-  // state는 한 번만 쓸 수 있습니다. 읽으면서 지웁니다.
-  const row = await env.DB.prepare(
-    'DELETE FROM oauth_states WHERE state_hash = ?1 AND provider = ?2 AND expires_at > ?3 RETURNING code_verifier, nonce, next_path, link_user_id',
-  )
-    .bind(await sha256Hex(state), name, now())
-    .first();
-  if (!row) return fail('state');
+  // 쿠키를 열 수 없거나, 주소의 state와 다르거나, 다른 서비스용이거나, 시간이 지났으면 DB를 건드리지 않고 거부합니다.
+  const state = url.searchParams.get('state') || '';
+  const pending = await openJson(env, 'oauth', readCookie(request, cookies.oauth) || '');
+  if (
+    !/^[A-Za-z0-9_-]{43}$/.test(state) ||
+    !pending ||
+    pending.p !== name ||
+    typeof pending.s !== 'string' ||
+    !safeEqual(state, pending.s) ||
+    typeof pending.v !== 'string' ||
+    typeof pending.n !== 'string' ||
+    typeof pending.e !== 'number' ||
+    pending.e <= now()
+  ) {
+    return fail('state');
+  }
 
   if (url.searchParams.get('error')) return fail('cancelled');
   const code = url.searchParams.get('code') || '';
@@ -187,28 +216,39 @@ export async function finishLogin(env, ctx, request, url, name) {
 
   let identity = null;
   try {
-    identity = await fetchIdentity(env, config, code, row);
+    identity = await fetchIdentity(env, config, code, pending);
   } catch {
     identity = null;
   }
   if (!identity) return fail('provider');
+  // 한 계정으로 로그인을 끝없이 되풀이하는 것을 막습니다(로그인할 때마다 세션 행이 생기기 때문입니다).
+  if (!allowMemory([{ key: `login:${name}:${identity.uid}`, limit: 10, window: 3600 }])) return bounce('rate');
 
-  const existing = await env.DB.prepare('SELECT user_id AS userId FROM identities WHERE provider = ?1 AND provider_uid = ?2')
-    .bind(name, identity.uid)
-    .first();
+  // state는 한 번만 쓸 수 있습니다. 로그인 서비스가 본인을 확인해 준 뒤에만 기록하므로,
+  // 확인되지 않은 요청은 여기까지 와도 DB에 쓰지 못합니다.
+  const used = await env.DB.prepare('INSERT INTO oauth_used (state_hash, expires_at) VALUES (?1, ?2) ON CONFLICT (state_hash) DO NOTHING')
+    .bind(await sha256Hex(state), pending.e + 60)
+    .run();
+  if (used.meta.changes !== 1) return fail('state');
+
+  let existing = await findIdentity(env, name, identity.uid);
   const session = await getSession(env, request);
 
-  // 다른 로그인 방식 연결: 시작할 때의 계정으로 지금도 로그인돼 있어야 합니다.
-  if (row.link_user_id) {
-    if (!session || session.userId !== row.link_user_id) return fail('link');
-    if (existing && existing.userId !== session.userId) return fail('linked_elsewhere');
+  // 다른 로그인 방식 연결: 시작할 때의 계정으로 지금도 로그인돼 있고, 그 로그인이 방금 한 것이어야 합니다.
+  if (pending.l) {
+    if (!session || session.userId !== pending.l || now() - session.createdAt > LINK_FRESH + STATE_TTL) return fail('link', session?.userId ?? null);
+    if (existing && existing.userId !== session.userId) return fail('linked_elsewhere', session.userId);
     if (!existing) {
-      // 한 계정에 같은 서비스의 로그인은 하나만 연결할 수 있습니다.
-      const same = await env.DB.prepare('SELECT 1 AS found FROM identities WHERE user_id = ?1 AND provider = ?2').bind(session.userId, name).first();
-      if (same) return fail('link');
-      await env.DB.prepare('INSERT INTO identities (id, user_id, provider, provider_uid, created_at) VALUES (?1, ?2, ?3, ?4, ?5)')
-        .bind(newId(), session.userId, name, identity.uid, now())
-        .run();
+      if (env.SIGNUPS_ENABLED !== 'true') return fail('closed', session.userId);
+      try {
+        // 한 계정에 같은 서비스의 로그인은 하나만 연결할 수 있습니다(DB의 유일 조건이 동시 요청도 막습니다).
+        await env.DB.prepare('INSERT INTO identities (id, user_id, provider, provider_uid, created_at) VALUES (?1, ?2, ?3, ?4, ?5)')
+          .bind(newId(), session.userId, name, identity.uid, now())
+          .run();
+      } catch {
+        return fail('link', session.userId);
+      }
+      logEvent(env, ctx, 'identity_linked', { ip, userId: session.userId, detail: name });
     }
     return redirect(env, '/account', [clearOauth]);
   }
@@ -217,26 +257,40 @@ export async function finishLogin(env, ctx, request, url, name) {
   let isNew = false;
   if (!userId) {
     if (env.SIGNUPS_ENABLED !== 'true') return fail('closed');
+    // 가입 → 삭제 → 다시 가입을 되풀이해 DB 쓰기와 계정별 한도를 계속 새로 받는 것을 막습니다.
+    try {
+      await enforceLimits(
+        env,
+        ctx,
+        [
+          { key: `signup:${ip}`, limit: 20, window: 86400 },
+          { key: `signupid:${(await sha256Hex(`${name}:${identity.uid}`)).slice(0, 22)}`, limit: 3, window: 86400 },
+        ],
+        { ip },
+      );
+    } catch (error) {
+      if (error instanceof HttpError && error.status === 429) return bounce('rate');
+      throw error;
+    }
     userId = newId();
-    isNew = true;
     const created = now();
-    await env.DB.batch([
-      env.DB.prepare('INSERT INTO users (id, nickname, created_at) VALUES (?1, ?2, ?3)').bind(userId, identity.nickname ?? '방문자', created),
-      env.DB.prepare('INSERT INTO identities (id, user_id, provider, provider_uid, created_at) VALUES (?1, ?2, ?3, ?4, ?5)').bind(
-        newId(),
-        userId,
-        name,
-        identity.uid,
-        created,
-      ),
-    ]);
+    try {
+      await env.DB.batch([
+        env.DB.prepare('INSERT INTO users (id, nickname, mark, created_at) VALUES (?1, ?2, ?3, ?4)').bind(userId, identity.nickname ?? '방문자', randomMark(), created),
+        env.DB.prepare('INSERT INTO identities (id, user_id, provider, provider_uid, created_at) VALUES (?1, ?2, ?3, ?4, ?5)').bind(newId(), userId, name, identity.uid, created),
+      ]);
+      isNew = true;
+    } catch (error) {
+      // 같은 사람의 첫 로그인이 동시에 두 번 들어온 경우: 먼저 만들어진 계정을 씁니다.
+      existing = await findIdentity(env, name, identity.uid);
+      if (!existing) throw error;
+      userId = existing.userId;
+    }
   }
 
   // 세션 고정 방지: 로그인할 때마다 이전 세션을 버리고 새로 발급합니다.
   if (session) await destroySession(env, session.token);
   const token = await createSession(env, userId);
-  const next = isNew && !identity.nickname ? '/account?new=1' : row.next_path;
-  return redirect(env, safeNextPath(next.split('?')[0]) + (next.includes('?new=1') ? '?new=1' : ''), [clearOauth, sessionCookie(env, token)]);
+  const next = typeof pending.x === 'string' ? safeNextPath(pending.x) : '/';
+  return redirect(env, isNew && !identity.nickname ? '/account?new=1' : next, [clearOauth, sessionCookie(env, token)]);
 }
-
-export { clearSessionCookie };

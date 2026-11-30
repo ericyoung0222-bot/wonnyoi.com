@@ -89,9 +89,13 @@ export async function requireAdmin(env, request) {
   const audiences = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
   if (payload.iss !== team) throw forbidden();
   if (!audiences.includes(audience)) throw forbidden();
+  // 사람이 로그인해서 받은 앱용 토큰만 받습니다(전체 세션용 'org' 토큰이나 서비스 토큰은 거부).
+  if (payload.type !== 'app') throw forbidden();
   if (typeof payload.exp !== 'number' || payload.exp <= current) throw forbidden();
-  if (typeof payload.nbf === 'number' && payload.nbf > current + 60) throw forbidden();
-  if (typeof payload.email !== 'string' || payload.email.trim().toLowerCase() !== adminEmail) throw forbidden();
+  // nbf가 있으면 반드시 숫자여야 합니다(글자로 넣어 검사를 건너뛰지 못하게).
+  if (payload.nbf !== undefined && (typeof payload.nbf !== 'number' || payload.nbf > current + 60)) throw forbidden();
+  // 이메일은 공백 없는 보통 글자여야 하고, 앞뒤를 다듬지 않고 비교합니다.
+  if (typeof payload.email !== 'string' || !/^[\x21-\x7e]{3,254}$/.test(payload.email) || payload.email.toLowerCase() !== adminEmail) throw forbidden();
 
   return { email: adminEmail };
 }

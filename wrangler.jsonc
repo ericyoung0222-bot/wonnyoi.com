@@ -23,15 +23,19 @@
       "migrations_dir": "migrations"
     }
   ],
-  // 하루 한 번(한국 시간 새벽 3시 17분) 만료된 세션·기록을 지웁니다.
-  "triggers": { "crons": ["17 18 * * *"] },
+  // 한 시간에 한 번(매시 17분) 만료된 세션·기록을 지웁니다.
+  "triggers": { "crons": ["17 * * * *"] },
   "observability": { "enabled": true },
   // 비밀이 아닌 설정. 비밀값은 여기 넣지 말고 `wrangler secret put` 으로만 넣습니다.
   "vars": {
     "APP_ORIGIN": "https://wonnyoi.com",
-    // 문제가 생기면 "false"로 바꿔 새 글·새 가입을 바로 막을 수 있습니다.
+    // 문제가 생기면 "false"로 바꿔 바로 막을 수 있습니다.
+    //  WRITES_ENABLED: 새 글·편지·수정·닉네임 변경 (끄면 보안 기록도 DB 대신 로그에만 남김)
+    //  SIGNUPS_ENABLED: 새 가입과 로그인 방식 연결
+    //  LOGINS_ENABLED: 로그인 자체 (이미 로그인한 사람은 그대로 쓸 수 있음)
     "WRITES_ENABLED": "true",
     "SIGNUPS_ENABLED": "true",
+    "LOGINS_ENABLED": "true",
     "GOOGLE_SCOPE": "openid",
     "KAKAO_CLIENT_ID": "",
     "GOOGLE_CLIENT_ID": "",
