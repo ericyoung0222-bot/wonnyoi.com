@@ -2,7 +2,7 @@
 // `npm run dev`가 떠 있어야 합니다. 실제 브라우저(Edge)로 로그인부터 글쓰기·편지·관리자 화면까지 눌러 보며,
 // 저장된 스크립트가 실행되지 않는지(저장형 XSS)와 화면의 보안 설정이 기능을 막지 않는지 확인합니다.
 import { chromium } from 'playwright-core';
-import { BASE, adminClaims, mintJwt, mock, sql, startMock } from './api-attack.mjs';
+import { BASE, adminClaims, mintJwt, mock, resetLimits, sql, startMock } from './api-attack.mjs';
 
 let failed = 0;
 let passed = 0;
@@ -21,6 +21,7 @@ const server = await startMock();
 const browser = await chromium.launch({ channel: 'msedge' });
 try {
   sql('DELETE FROM rate_limits; DELETE FROM letters; DELETE FROM guestbook; DELETE FROM sessions; DELETE FROM oauth_states; DELETE FROM identities; DELETE FROM users;');
+  await resetLimits();
 
   const context = await browser.newContext({ locale: 'ko-KR' });
   const page = await context.newPage();

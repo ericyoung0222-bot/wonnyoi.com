@@ -28,7 +28,8 @@ function button(label, className = 'btn btn--quiet') {
 function letterArticle(letter) {
   const fragment = document.createDocumentFragment();
   fragment.append(el('h2', 'card__name', letter.title));
-  fragment.append(el('p', 'entry__time', `${letter.nickname} · ${formatTime(letter.createdAt)}`));
+  // #뒤의 표식은 계정마다 고정이라, 같은 닉네임을 쓰는 다른 사람을 구분할 수 있습니다.
+  fragment.append(el('p', 'entry__time', `${letter.nickname} #${letter.sender} · ${formatTime(letter.createdAt)}`));
   // 편지 내용은 글자로만 넣습니다.
   fragment.append(el('p', 'letter__body', letter.body));
   return fragment;
@@ -58,7 +59,7 @@ async function loadLetters() {
       ...data.items.map((item) => {
         const row = el('li', `entry${item.readAt || item.sealed ? '' : ' is-unread'}`);
         const head = el('div', 'entry__head');
-        head.append(el('span', 'entry__name', item.title), el('span', 'entry__time', `${item.nickname} · ${formatDate(item.createdAt)}`));
+        head.append(el('span', 'entry__name', item.title), el('span', 'entry__time', `${item.nickname} #${item.sender} · ${formatDate(item.createdAt)}`));
         row.append(head);
         if (item.sealed) {
           row.append(el('p', 'entry__note', `봉인됨 · ${formatDate(item.openAt)}에 열려요`));
@@ -87,7 +88,7 @@ async function loadGuestbook() {
       ...data.items.map((item) => {
         const row = el('li', `entry${item.hiddenAt ? ' is-hidden-entry' : ''}`);
         const head = el('div', 'entry__head');
-        head.append(el('span', 'entry__name', item.nickname), el('span', 'entry__time', formatTime(item.createdAt)));
+        head.append(el('span', 'entry__name', item.nickname), el('span', 'entry__time', `#${item.sender} · ${formatTime(item.createdAt)}`));
         if (item.hiddenAt) head.append(el('span', 'entry__edited', '숨김'));
         const tools = el('div', 'entry__tools');
         const hide = button(item.hiddenAt ? '다시 보이기' : '숨기기');
@@ -144,17 +145,24 @@ $('tab-guestbook').addEventListener('click', () => {
 // 개봉된 편지를 인쇄용 화면에 모두 펼친 뒤 브라우저의 인쇄 창을 엽니다("PDF로 저장" 선택).
 $('export').addEventListener('click', async () => {
   try {
-    const data = await admin('GET', 'letters/export');
+    // 서버가 40통씩 나눠 주므로, 다음 묶음이 없을 때까지 이어서 받습니다.
+    const letters = [];
+    let cursor = null;
+    do {
+      const data = await admin('GET', `letters/export${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`);
+      letters.push(...data.items);
+      cursor = data.nextCursor;
+    } while (cursor);
     const print = $('print');
     print.replaceChildren(
       el('h1', 'app__title', '받은 편지'),
-      ...data.items.map((letter) => {
+      ...letters.map((letter) => {
         const article = el('article', 'letter letter--print');
         article.append(letterArticle(letter));
         return article;
       }),
     );
-    if (data.items.length === 0) {
+    if (letters.length === 0) {
       showStatus(status, '내보낼 편지가 없어요.', 'info');
       return;
     }

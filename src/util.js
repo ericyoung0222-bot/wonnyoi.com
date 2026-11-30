@@ -124,8 +124,26 @@ export async function readJson(request, maxBytes = MAX_BODY_BYTES) {
 
 /* ---------- 입력 검증 ---------- */
 
-// 제어 문자와 글자 방향을 뒤집는 문자는 받지 않습니다.
-const FORBIDDEN_CHARS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F‎‏‪-‮⁦-⁩﻿]/;
+// 받지 않는 글자(코드 번호 범위): 제어 문자, 글자 방향을 뒤집는 문자, 보이지 않는 채움 문자.
+// 눈에 보이지 않는 글자라서 소스에 직접 적지 않고 번호로 적습니다.
+const FORBIDDEN_RANGES = [
+  [0x00, 0x08], [0x0b, 0x0c], [0x0e, 0x1f], [0x7f, 0x9f], [0xad, 0xad], [0x61c, 0x61c],
+  [0x115f, 0x1160], [0x17b4, 0x17b5], [0x180e, 0x180e], [0x200b, 0x200c], [0x200e, 0x200f],
+  [0x202a, 0x202e], [0x2060, 0x2064], [0x2066, 0x206f], [0x3164, 0x3164], [0xfeff, 0xfeff],
+  [0xffa0, 0xffa0], [0xfff9, 0xfffb],
+];
+
+export function hasForbiddenChar(text) {
+  for (const char of text) {
+    const code = char.codePointAt(0);
+    if (FORBIDDEN_RANGES.some(([from, to]) => code >= from && code <= to)) return true;
+  }
+  return false;
+}
+// 글자 위에 겹쳐 쌓이는 결합 문자가 3개 이상 이어지면 받지 않습니다(옆 글을 덮는 장난 방지).
+const STACKED_MARKS = /\p{M}{3,}/u;
+// 눈에 보이는 글자가 하나는 있어야 합니다.
+const VISIBLE_CHAR = /[^\p{M}\p{Cf}\p{Z}\s]/u;
 
 // 허용한 필드 하나를 글자로 읽습니다. 다른 필드는 아예 보지 않습니다.
 export function readText(source, field, { min = 1, max, multiline = false }) {
@@ -133,9 +151,14 @@ export function readText(source, field, { min = 1, max, multiline = false }) {
   if (typeof raw !== 'string') throw invalid();
   if (raw.length > max * 4 + 64) throw invalid();
   let text = raw.normalize('NFC').replace(/\r\n?/g, '\n');
-  text = multiline ? text.replace(/[^\S\n]+/g, ' ').replace(/\n{3,}/g, '\n\n') : text.replace(/\s+/g, ' ');
+  if (multiline) {
+    // 줄마다 양끝 공백을 없앤 뒤 빈 줄은 한 줄까지만 남깁니다(공백만 있는 줄도 빈 줄로 봅니다).
+    text = text.split('\n').map((line) => line.replace(/\s+/g, ' ').trim()).join('\n').replace(/\n{3,}/g, '\n\n');
+  } else {
+    text = text.replace(/\s+/g, ' ');
+  }
   text = text.trim();
-  if (FORBIDDEN_CHARS.test(text)) throw invalid();
+  if (hasForbiddenChar(text) || STACKED_MARKS.test(text) || !VISIBLE_CHAR.test(text)) throw invalid();
   const length = [...text].length;
   if (length < min || length > max) throw invalid();
   return text;
@@ -175,9 +198,12 @@ export function cookieConfig(env) {
 export function readCookie(request, name) {
   const header = request.headers.get('cookie') || '';
   for (const part of header.split(';')) {
-    const index = part.indexOf('=');
+    // 이름은 글자 그대로 비교합니다. 앞의 일반 공백만 떼고 특수 공백은 떼지 않습니다
+    // (특수 공백을 붙여 심은 가짜 __Host- 쿠키를 진짜로 읽지 않기 위해서입니다).
+    const item = part.replace(/^[ \t]+/, '');
+    const index = item.indexOf('=');
     if (index < 0) continue;
-    if (part.slice(0, index).trim() === name) return part.slice(index + 1).trim();
+    if (item.slice(0, index) === name) return item.slice(index + 1).replace(/[ \t]+$/, '');
   }
   return null;
 }
@@ -229,10 +255,22 @@ export function errorResponse(env, error) {
 
 /* ---------- 접속 주소(IP) ---------- */
 
+// IPv6는 앞 64비트(/64)만 씁니다. 한 사람이 받은 /64 안에서 주소를 바꿔 가며 제한을 피하지 못하게 합니다.
+export function ipKey(ip) {
+  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(ip);
+  if (mapped) return mapped[1];
+  if (!ip.includes(':')) return ip;
+  const [head, tail = ''] = ip.toLowerCase().split('::');
+  const left = head ? head.split(':') : [];
+  const right = tail ? tail.split(':') : [];
+  const groups = ip.includes('::') ? [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right] : left;
+  return `${groups.slice(0, 4).map((group) => group.replace(/^0+(?=.)/, '')).join(':')}::/64`;
+}
+
 // IP는 그대로 저장하지 않고, 서버 비밀값과 섞은 해시로만 씁니다.
 export async function ipHash(env, request) {
   const ip = request.headers.get('cf-connecting-ip') || 'unknown';
-  return (await hmac(String(env.SESSION_SECRET), `ip:${ip}`)).slice(0, 22);
+  return (await hmac(String(env.SESSION_SECRET), `ip:${ipKey(ip)}`)).slice(0, 22);
 }
 
 export const clientIp = (request) => request.headers.get('cf-connecting-ip') || '';

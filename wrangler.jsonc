@@ -3,6 +3,9 @@
   "name": "wonnyoi",
   "main": "src/index.js",
   "compatibility_date": "2026-11-01",
+  // workers.dev 주소와 미리보기 주소는 끕니다. 그 주소에는 Cloudflare Access가 붙지 않기 때문입니다.
+  "workers_dev": false,
+  "preview_urls": false,
   // 정적 파일은 public/ 에서 Cloudflare가 직접 내보냅니다(무료·무제한).
   // /api 와 /admin 만 Worker 코드가 먼저 실행됩니다.
   "assets": {

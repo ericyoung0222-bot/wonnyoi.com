@@ -12,7 +12,7 @@ const PATTERNS = [
   [/-----BEGIN [A-Z ]*PRIVATE KEY-----/, '개인키'],
   [/\bAIza[0-9A-Za-z_-]{35}\b/, 'Google API 키'],
   [/\bGOCSPX-[0-9A-Za-z_-]{20,}\b/, 'Google OAuth 시크릿'],
-  [/\b(SESSION_SECRET|LETTER_KEY|KAKAO_CLIENT_SECRET|GOOGLE_CLIENT_SECRET|TURNSTILE_SECRET|KAKAO_ADMIN_KEY)\s*[=:]\s*["']?[A-Za-z0-9_\-+/=]{16,}/, '비밀값 대입'],
+  [/\b(SESSION_SECRET|LETTER_KEY|KAKAO_CLIENT_SECRET|GOOGLE_CLIENT_SECRET|TURNSTILE_SECRET|KAKAO_ADMIN_KEY)["']?\s*[=:]\s*["']?[A-Za-z0-9_\-+/=]{16,}/, '비밀값 대입'],
   [/\b0x4[A-Za-z0-9_-]{20,}\b/, 'Turnstile 시크릿'],
 ];
 

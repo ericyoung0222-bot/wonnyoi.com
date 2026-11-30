@@ -6,6 +6,7 @@ import { fromB64url, now } from './util.js';
 const decoder = new TextDecoder();
 const KEY_TTL = 3600;
 let cached = { url: '', at: 0, keys: [] };
+let lastForcedRefresh = 0;
 
 function certsUrl(env) {
   const dev = !String(env.APP_ORIGIN).startsWith('https://');
@@ -51,7 +52,11 @@ export async function requireAdmin(env, request) {
   if (!header || !payload || header.alg !== 'RS256' || typeof header.kid !== 'string') throw forbidden();
 
   let jwk = (await loadKeys(env)).find((key) => key.kid === header.kid);
-  if (!jwk) jwk = (await loadKeys(env, true)).find((key) => key.kid === header.kid);
+  // 모르는 키 번호가 와도 공개키를 다시 받는 것은 1분에 한 번까지만 합니다(가짜 토큰으로 바깥 요청을 유발하는 것 방지).
+  if (!jwk && now() - lastForcedRefresh >= 60) {
+    lastForcedRefresh = now();
+    jwk = (await loadKeys(env, true)).find((key) => key.kid === header.kid);
+  }
   if (!jwk || jwk.kty !== 'RSA') throw forbidden();
 
   let valid = false;

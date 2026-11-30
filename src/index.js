@@ -2,7 +2,7 @@
 import { requireAdmin } from './access.js';
 import { HttpError, closed, forbidden, invalid, notFound, unauthorized } from './errors.js';
 import { enabledProviders, finishLogin, startLogin } from './oauth.js';
-import { cleanup, clearSessionCookie, csrfFor, destroySession, enforceLimits, getSession, logEvent } from './store.js';
+import { cleanup, clearSessionCookie, csrfFor, destroyAllSessions, enforceLimits, getSession, logEvent, resetMemoryForTests } from './store.js';
 import { clientIp, decryptText, encryptText, errorResponse, ipHash, isId, json, newId, now, readJson, readOpenDate, readText, safeEqual, securityHeaders } from './util.js';
 
 const PAGE_SIZE = 20;
@@ -75,6 +75,7 @@ async function getMe(env, request) {
 }
 
 async function patchMe(env, ctx, request, ip) {
+  assertWritesOpen(env);
   const session = await requireUser(env, ctx, request, ip, { write: true });
   const body = await readJson(request);
   const nickname = readText(body, 'nickname', { min: 1, max: 20 });
@@ -101,7 +102,8 @@ async function deleteMe(env, ctx, request, ip) {
 
 async function logout(env, ctx, request, ip) {
   const session = await requireUser(env, ctx, request, ip, { write: true });
-  await destroySession(env, session.token);
+  // 이 계정의 모든 기기에서 함께 로그아웃합니다.
+  await destroyAllSessions(env, session.userId);
   return json(env, { ok: true }, 200, [['Set-Cookie', clearSessionCookie(env)]]);
 }
 
@@ -155,11 +157,12 @@ async function createGuestbook(env, ctx, request, ip) {
     [
       { key: `gb:${session.userId}`, limit: 3, window: 600 },
       { key: `gbday:${session.userId}`, limit: 10, window: 86400 },
-      { key: `gbip:${ip}`, limit: 20, window: 86400 },
     ],
     { ip, userId: session.userId },
   );
   await verifyTurnstile(env, ctx, request, body.turnstile, ip, session.userId);
+  // IP 기준 상한은 봇 검사를 통과한 글만 셉니다(같은 IP를 쓰는 다른 사람의 몫을 한 사람이 채우지 못하게).
+  await enforceLimits(env, ctx, [{ key: `gbip:${ip}`, limit: 200, window: 86400 }], { ip, userId: session.userId });
   const id = newId();
   const created = now();
   await env.DB.prepare('INSERT INTO guestbook (id, user_id, body, created_at) VALUES (?1, ?2, ?3, ?4)').bind(id, session.userId, text, created).run();
@@ -208,13 +211,13 @@ async function createLetter(env, ctx, request, ip) {
     [
       { key: `lt:${session.userId}`, limit: 3, window: 3600 },
       { key: `ltday:${session.userId}`, limit: 5, window: 86400 },
-      { key: `ltip:${ip}`, limit: 10, window: 86400 },
     ],
     { ip, userId: session.userId },
   );
   await verifyTurnstile(env, ctx, request, body.turnstile, ip, session.userId);
+  await enforceLimits(env, ctx, [{ key: `ltip:${ip}`, limit: 100, window: 86400 }], { ip, userId: session.userId });
   const id = newId();
-  const sealed = await encryptText(env, text, `${id}:${session.userId}`);
+  const sealed = await encryptText(env, text, letterAad(id, session.userId, openAt));
   const created = now();
   await env.DB.prepare('INSERT INTO letters (id, user_id, title, body_enc, iv, key_version, open_at, created_at) VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?7)')
     .bind(id, session.userId, title, sealed.data, sealed.iv, openAt, created)
@@ -247,9 +250,15 @@ async function adminGuard(env, ctx, request, ip, write) {
 
 const isSealed = (row) => row.openAt !== null && row.openAt > now();
 
+// 암호문에 함께 묶는 값. 편지 ID·보낸 사람·개봉일 중 하나라도 DB에서 바뀌면 복호화가 실패합니다.
+const letterAad = (id, userId, openAt) => `${id}:${userId}:${openAt ?? 0}`;
+
+// 관리자가 보낸 사람을 구분하는 짧은 표식. 닉네임은 누구나 같은 이름으로 정할 수 있기 때문입니다.
+const senderTag = (userId) => String(userId).slice(0, 6);
+
 async function adminListLetters(env) {
   const rows = await env.DB.prepare(
-    'SELECT l.id, l.title, l.created_at AS createdAt, l.open_at AS openAt, l.read_at AS readAt, u.nickname ' +
+    'SELECT l.id, l.title, l.created_at AS createdAt, l.open_at AS openAt, l.read_at AS readAt, u.nickname, substr(l.user_id, 1, 6) AS sender ' +
       'FROM letters l JOIN users u ON u.id = l.user_id ORDER BY l.created_at DESC LIMIT 500',
   ).all();
   return json(env, { ok: true, data: { items: rows.results.map((row) => ({ ...row, sealed: isSealed(row) })) } });
@@ -273,7 +282,8 @@ const letterView = async (env, row) => ({
   createdAt: row.createdAt,
   openAt: row.openAt,
   readAt: row.readAt,
-  body: await decryptText(env, row.iv, row.bodyEnc, `${row.id}:${row.userId}`),
+  sender: senderTag(row.userId),
+  body: await decryptText(env, row.iv, row.bodyEnc, letterAad(row.id, row.userId, row.openAt)),
 });
 
 // 개봉일 전의 편지는 관리자에게도 본문을 내보내지 않습니다.
@@ -290,21 +300,29 @@ async function adminMarkRead(env, id) {
   return json(env, { ok: true });
 }
 
-async function adminExportLetters(env) {
+// 한 번에 40통씩 나눠 내보냅니다(무료 요금제의 요청당 CPU 한도 안에서 복호화하기 위해).
+const EXPORT_PAGE = 40;
+
+async function adminExportLetters(env, url) {
+  const cursor = parseCursor(url.searchParams.get('cursor'));
   const rows = await env.DB.prepare(
     'SELECT l.id, l.user_id AS userId, l.title, l.body_enc AS bodyEnc, l.iv, l.created_at AS createdAt, l.open_at AS openAt, l.read_at AS readAt, u.nickname ' +
-      'FROM letters l JOIN users u ON u.id = l.user_id WHERE l.open_at IS NULL OR l.open_at <= ?1 ORDER BY l.created_at ASC LIMIT 500',
+      'FROM letters l JOIN users u ON u.id = l.user_id ' +
+      'WHERE (l.open_at IS NULL OR l.open_at <= ?1) AND (l.created_at > ?2 OR (l.created_at = ?2 AND l.id > ?3)) ' +
+      'ORDER BY l.created_at ASC, l.id ASC LIMIT ?4',
   )
-    .bind(now())
+    .bind(now(), cursor ? cursor.at : -1, cursor ? cursor.id : '', EXPORT_PAGE + 1)
     .all();
+  const page = rows.results.slice(0, EXPORT_PAGE);
   const items = [];
-  for (const row of rows.results) items.push(await letterView(env, row));
-  return json(env, { ok: true, data: { items } });
+  for (const row of page) items.push(await letterView(env, row));
+  const last = page[page.length - 1];
+  return json(env, { ok: true, data: { items, nextCursor: rows.results.length > EXPORT_PAGE && last ? `${last.createdAt}.${last.id}` : null } });
 }
 
 async function adminListGuestbook(env) {
   const rows = await env.DB.prepare(
-    'SELECT g.id, g.body, g.created_at AS createdAt, g.hidden_at AS hiddenAt, u.nickname FROM guestbook g JOIN users u ON u.id = g.user_id ORDER BY g.created_at DESC LIMIT 500',
+    'SELECT g.id, g.body, g.created_at AS createdAt, g.hidden_at AS hiddenAt, u.nickname, substr(g.user_id, 1, 6) AS sender FROM guestbook g JOIN users u ON u.id = g.user_id ORDER BY g.created_at DESC LIMIT 500',
   ).all();
   return json(env, { ok: true, data: { items: rows.results } });
 }
@@ -323,7 +341,7 @@ async function adminDeleteGuestbook(env, id) {
   return json(env, { ok: true });
 }
 
-async function handleAdminApi(env, ctx, request, ip, method, parts) {
+async function handleAdminApi(env, ctx, request, ip, method, parts, url) {
   const write = method !== 'GET';
   await adminGuard(env, ctx, request, ip, write);
   const [section, id, action] = parts;
@@ -331,7 +349,7 @@ async function handleAdminApi(env, ctx, request, ip, method, parts) {
 
   if (section === 'letters') {
     if (method === 'GET' && id === undefined) return adminListLetters(env);
-    if (method === 'GET' && id === 'export' && action === undefined) return adminExportLetters(env);
+    if (method === 'GET' && id === 'export' && action === undefined) return adminExportLetters(env, url);
     if (method === 'GET' && action === undefined) return adminReadLetter(env, id);
     if (method === 'POST' && action === 'read') return adminMarkRead(env, id);
   }
@@ -348,9 +366,13 @@ async function handleAdminApi(env, ctx, request, ip, method, parts) {
 async function handleApi(request, env, ctx, url) {
   const method = request.method;
   if (!['GET', 'POST', 'PATCH', 'DELETE'].includes(method)) throw new HttpError(405, 'method');
+  // 비밀값이 없으면 약한 값으로 동작하지 않고 멈춥니다.
+  if (typeof env.SESSION_SECRET !== 'string' || env.SESSION_SECRET.length < 32) throw closed();
+  // 정해 둔 주소로 온 요청만 처리합니다(workers.dev 같은 다른 주소로는 API를 쓸 수 없음).
+  if (url.origin !== env.APP_ORIGIN) throw notFound();
+  const dev = !String(env.APP_ORIGIN).startsWith('https://');
+  if (dev && request.headers.get('x-test-reset') === '1') resetMemoryForTests();
   const ip = await ipHash(env, request);
-  // 전체 API에 대한 넉넉한 상한. 세부 제한은 기능마다 따로 있습니다.
-  if (method !== 'GET') await enforceLimits(env, ctx, [{ key: `api:${ip}`, limit: 120, window: 60 }], { ip });
   if (method !== 'GET') assertSameOrigin(env, ctx, request, ip);
 
   const parts = url.pathname.slice('/api/'.length).split('/');
@@ -358,7 +380,7 @@ async function handleApi(request, env, ctx, url) {
   const [a, b, c] = parts;
   const route = `${method} ${parts.length}`;
 
-  if (a === 'admin') return handleAdminApi(env, ctx, request, ip, method, parts.slice(1));
+  if (a === 'admin') return handleAdminApi(env, ctx, request, ip, method, parts.slice(1), url);
 
   if (a === 'config' && route === 'GET 1') {
     return json(env, {
@@ -405,6 +427,8 @@ async function handleApi(request, env, ctx, url) {
 // 관리자 화면 파일. Access를 통과한 토큰이 있을 때만 내보냅니다.
 async function handleAdminPage(request, env, ctx, url) {
   if (request.method !== 'GET' && request.method !== 'HEAD') throw new HttpError(405, 'method');
+  if (typeof env.SESSION_SECRET !== 'string' || env.SESSION_SECRET.length < 32) throw closed();
+  if (url.origin !== env.APP_ORIGIN) throw notFound();
   const ip = await ipHash(env, request);
   await adminGuard(env, ctx, request, ip, false);
   const response = await env.ASSETS.fetch(request);

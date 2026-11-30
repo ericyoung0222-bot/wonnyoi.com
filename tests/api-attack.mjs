@@ -198,6 +198,12 @@ function sql(command) {
   });
 }
 
+// 횟수 제한 기록을 비웁니다(DB의 기록 + Worker가 메모리에 기억해 둔 거부 목록).
+async function resetLimits() {
+  sql('DELETE FROM rate_limits');
+  await call('GET', '/api/config', { headers: { 'x-test-reset': '1' } });
+}
+
 const leaks = (text) => /\bat \w+ \(|\.js:\d+|D1_|SQLITE|syntax error|stack|prepare\(|SELECT |INSERT /i.test(text);
 const hasCors = (headers) => [...headers.keys()].some((name) => name.toLowerCase().startsWith('access-control-'));
 
@@ -322,7 +328,7 @@ async function localChecks() {
   check('S2 다시 로그인하면 세션 값이 바뀌고 이전 값은 폐기', relog.jar.cookies.get('sid') !== oldToken && (await call('GET', '/api/me', { jar: stale })).data?.data?.user === null);
 
   // OAuth 공격
-  sql('DELETE FROM rate_limits');
+  await resetLimits();
   const reuse = await call('GET', a.back.pathname + a.back.search, { jar: new Jar() });
   check('O2 다른 브라우저가 가로챈 콜백 주소 재사용 불가', reuse.status === 302 && reuse.location.startsWith('/login?error='), reuse.location);
   const sameJar = new Jar();
@@ -351,7 +357,7 @@ async function localChecks() {
   check('O7 카카오용 state를 구글 콜백에 쓸 수 없음', wrongProvider.location?.startsWith('/login?error=state'), wrongProvider.location);
 
   // CSRF (로그인한 상태)
-  sql('DELETE FROM rate_limits');
+  await resetLimits();
   const jar = relog.jar;
   const token = await csrfOf(jar);
   const good = { body: `첫 글 <script>window.__pwn=1</script> <img src=x onerror=alert(1)> ${RUN}`, turnstile: 'good-token' };
@@ -394,7 +400,7 @@ async function localChecks() {
 
   // 정상 글쓰기 + 허용하지 않은 필드 끼워 넣기 (mass assignment)
   // (봇 검사에 실패한 요청도 횟수에 들어가므로, 여기서 횟수를 비우고 시작합니다.)
-  sql('DELETE FROM rate_limits');
+  await resetLimits();
   const post1 = await write(jar, 'POST', '/api/guestbook', good);
   const forgedId = 'B'.repeat(22);
   const post2 = await write(jar, 'POST', '/api/guestbook', {
@@ -531,14 +537,54 @@ async function localChecks() {
   const adminPage = await call('GET', '/admin/', { headers: adminHeaders(validJwt) });
   check('M9 관리자 화면은 올바른 토큰일 때만 응답 (없으면 404가 아닌 403)', [200, 404].includes(adminPage.status), adminPage.status);
 
+  // ----- 보안 리뷰에서 확인되어 고친 것들 -----
+  await resetLimits();
+  const cp = (...codes) => String.fromCodePoint(...codes);
+  const padded = await write(jar, 'PATCH', `/api/guestbook/${post2.data.data.id}`, { body: `위${'\n \n'.repeat(40)}아래` });
+  const paddedBody = (await call('GET', '/api/guestbook', { jar })).data.data.items.find((item) => item.id === post2.data.data.id)?.body;
+  check('V3 공백을 끼운 빈 줄 수십 개는 한 줄로 줄어듦', padded.status === 200 && paddedBody === '위\n\n아래', JSON.stringify(paddedBody));
+  const sneaky = [cp(0x3164), cp(0x200b, 0x200b), `a${cp(0x301, 0x301, 0x301, 0x301)}`, cp(0x115f, 0x1160), `관리자${cp(0x202e)}`];
+  const sneakyResults = [];
+  for (const nickname of sneaky) sneakyResults.push((await write(jar, 'PATCH', '/api/me', { nickname })).status);
+  check('V4 보이지 않는 글자뿐인 닉네임·겹쳐 쌓는 결합 문자 거부', sneakyResults.every((s) => s === 400), sneakyResults.join(','));
+
+  const fake = await fetch(`${BASE}/api/me`, { headers: { cookie: `x=1;${cp(0xa0)}sid=${jar.cookies.get('sid')}` } });
+  check('C3 이름 앞에 특수 공백을 붙인 가짜 세션 쿠키는 읽지 않음', (await fake.json()).data.user === null);
+
+  const asImage = await call('GET', '/api/auth/kakao/start', { headers: { 'sec-fetch-dest': 'image', 'sec-fetch-site': 'cross-site' } });
+  const crossNav = await call('GET', '/api/auth/kakao/start?link=1', { jar, headers: { 'sec-fetch-dest': 'document', 'sec-fetch-site': 'cross-site' } });
+  const direct = await call('GET', '/api/auth/kakao/start', { headers: { 'sec-fetch-dest': 'document', 'sec-fetch-site': 'none' } });
+  check('O8 다른 사이트가 이미지·링크로 부른 로그인 시작은 거부, 직접 연 것은 허용', asImage.status === 403 && crossNav.status === 403 && direct.status === 302, `${asImage.status}/${crossNav.status}/${direct.status}`);
+
+  // 한도를 넘긴 요청과 거부되는 요청을 퍼부어도 DB 쓰기가 늘지 않아야 합니다(D1 하루 쓰기 한도 소진 공격).
+  for (let i = 0; i < 70; i += 1) await call('GET', '/api/auth/google/start');
+  const countWrites = () => Number(/"n":\s*(\d+)/.exec(sql('SELECT (SELECT count(*) FROM oauth_states) + (SELECT coalesce(sum(count), 0) FROM rate_limits) + (SELECT count(*) FROM security_events) AS n'))?.[1]);
+  const beforeFlood = countWrites();
+  let floodDenied = 0;
+  for (let i = 0; i < 40; i += 1) if ((await call('GET', '/api/auth/google/start')).status === 429) floodDenied += 1;
+  for (let i = 0; i < 20; i += 1) await call('POST', '/api/guestbook', { origin: 'https://evil.example', json: { body: 'x' } });
+  for (let i = 0; i < 20; i += 1) await call('GET', '/api/admin/letters');
+  for (let i = 0; i < 20; i += 1) await call('GET', `/api/auth/kakao/callback?code=x&state=${'A'.repeat(43)}`);
+  const growth = countWrites() - beforeFlood;
+  check('R4 한도 초과·거부 요청 100개를 퍼부어도 DB 쓰기는 조금만 늘어남', floodDenied === 40 && growth <= 35, `거부 ${floodDenied}, 쓰기 +${growth}`);
+  await resetLimits();
+
+  sql(`UPDATE letters SET open_at = NULL WHERE id = '${sealedLetter.data.data.id}'`);
+  const forcedOpen = await call('GET', `/api/admin/letters/${sealedLetter.data.data.id}`, { headers: adminHeaders(validJwt) });
+  check('P8 DB에서 개봉일을 지워 봉인을 풀려 해도 본문이 복호화되지 않음', forcedOpen.status === 500 && !forcedOpen.text.includes('봉인된 비밀') && !leaks(forcedOpen.text), forcedOpen.status);
+  const tagged = (await call('GET', '/api/admin/letters', { headers: adminHeaders(validJwt) })).data.data.items;
+  check('M14 관리자 목록에 계정마다 고정된 보낸 사람 표식', tagged.length === 2 && tagged.every((item) => /^[A-Za-z0-9_-]{6}$/.test(item.sender)) && tagged[0].sender === tagged[1].sender);
+
   // 계정 연결
-  sql('DELETE FROM rate_limits');
+  await resetLimits();
   const kakaoB = { id: 2000000 + (RUN % 1000000), nickname: 'B의 카카오' };
   const link = await login('kakao', kakaoB, { jar: b.jar, query: '?link=1' });
   const meB = (await call('GET', '/api/me', { jar: b.jar })).data.data.user;
   check('K1 로그인한 상태에서 다른 로그인 방식 연결', link.callback.location === '/account' && meB.providers.join() === 'google,kakao', `${link.callback.location} ${meB.providers}`);
   const steal = await login('kakao', kakaoA, { jar: b.jar, query: '?link=1' });
   check('K2 남의 계정에 연결된 로그인 방식은 가져올 수 없음', steal.callback.location === '/login?error=linked_elsewhere', steal.callback.location);
+  const second = await login('kakao', { id: 2500000 + (RUN % 1000000), nickname: '둘째 카카오' }, { jar: b.jar, query: '?link=1' });
+  check('K4 같은 서비스의 로그인을 하나 더 연결할 수 없음', second.callback.location === '/login?error=link', second.callback.location);
   const viaKakao = await login('kakao', kakaoB);
   check('K3 연결한 방식으로 로그인하면 같은 계정', (await call('GET', '/api/me', { jar: viaKakao.jar })).data.data.user.providers.length === 2);
 
@@ -549,6 +595,7 @@ async function localChecks() {
   const reuseOut = new Jar();
   reuseOut.cookies.set('sid', outCookie);
   check('D1 로그아웃하면 그 세션 값은 다시 쓸 수 없음', out.status === 200 && (await call('GET', '/api/me', { jar: reuseOut })).data.data.user === null);
+  check('D4 로그아웃하면 같은 계정의 다른 기기 세션도 끊김', (await call('GET', '/api/me', { jar: b.jar })).data.data.user === null);
   const delNoToken = await call('DELETE', '/api/me', { jar });
   const del = await write(jar, 'DELETE', '/api/me');
   const goneJar = new Jar();
@@ -590,7 +637,7 @@ function sourceChecks() {
 
 /* ---------- 실행 ---------- */
 
-export { BASE, MOCK, Jar, adminClaims, call, mintJwt, mock, sql, startMock };
+export { BASE, MOCK, Jar, adminClaims, call, mintJwt, mock, resetLimits, sql, startMock };
 
 // 다른 테스트가 모의 서버만 빌려 쓸 때는 아래 실행 부분을 건너뜁니다.
 const isMain = (process.argv[1] || '').replace(/\\/g, '/').endsWith('tests/api-attack.mjs');
@@ -598,7 +645,7 @@ const server = !isMain || LIVE ? null : await startMock();
 if (isMain) try {
   console.log(`대상: ${BASE} (${LIVE ? '실서버: 로그인 없이 가능한 공격만' : '로컬: 전체'})\n`);
   // 로컬에서는 이전 실행이 남긴 횟수 제한 기록을 먼저 비웁니다.
-  if (!LIVE) sql('DELETE FROM rate_limits');
+  if (!LIVE) await resetLimits();
   await publicChecks();
   if (!LIVE) await localChecks();
   sourceChecks();

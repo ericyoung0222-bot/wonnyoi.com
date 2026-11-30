@@ -1,8 +1,8 @@
 // 카카오·구글 로그인 (Authorization Code + PKCE + state).
 // 받는 정보는 제공자의 고유 ID(와 카카오 닉네임)뿐이고, 제공자가 준 토큰은 저장하지 않습니다.
-import { notFound } from './errors.js';
+import { forbidden, notFound } from './errors.js';
 import { clearSessionCookie, createSession, destroySession, enforceLimits, getSession, logEvent, sessionCookie } from './store.js';
-import { b64url, buildCookie, cookieConfig, fromB64url, ipHash, newId, now, randomToken, readCookie, redirect, safeEqual, safeNextPath, sha256Hex } from './util.js';
+import { b64url, buildCookie, cookieConfig, fromB64url, hasForbiddenChar, ipHash, newId, now, randomToken, readCookie, redirect, safeEqual, safeNextPath, sha256Hex } from './util.js';
 
 const STATE_TTL = 600;
 const decoder = new TextDecoder();
@@ -50,6 +50,11 @@ async function pkceChallenge(verifier) {
 export async function startLogin(env, ctx, request, url, name) {
   const config = providerConfig(env, name);
   if (!config) throw notFound();
+  // 로그인 시작은 사람이 직접 연 페이지 이동이어야 합니다. 다른 사이트가 이미지·프레임·스크립트·링크로
+  // 몰래 부르는 요청은 DB에 아무것도 쓰기 전에 거부합니다(남의 IP 한도를 채우거나 계정 연결을 유도하는 것 방지).
+  const dest = request.headers.get('sec-fetch-dest');
+  const site = request.headers.get('sec-fetch-site');
+  if ((dest !== null && dest !== 'document') || (site !== null && site !== 'same-origin' && site !== 'none')) throw forbidden();
   const ip = await ipHash(env, request);
   await enforceLimits(env, ctx, [{ key: `oauth:${ip}`, limit: 60, window: 600 }], { ip });
 
@@ -98,7 +103,7 @@ async function postForm(url, fields) {
 
 function cleanNickname(value) {
   if (typeof value !== 'string') return null;
-  const text = value.normalize('NFC').replace(/[\u0000-\u001F\u007F-\u009F‎‏‪-‮⁦-⁩﻿]/g, '').replace(/\s+/g, ' ').trim();
+  const text = [...value.normalize('NFC')].filter((char) => !hasForbiddenChar(char)).join('').replace(/\s+/g, ' ').trim();
   const chars = [...text].slice(0, 20).join('').trim();
   return chars.length > 0 ? chars : null;
 }
@@ -154,7 +159,6 @@ export async function finishLogin(env, ctx, request, url, name) {
   const config = providerConfig(env, name);
   if (!config) throw notFound();
   const ip = await ipHash(env, request);
-  await enforceLimits(env, ctx, [{ key: `oauth:${ip}`, limit: 60, window: 600 }], { ip });
 
   const cookies = cookieConfig(env);
   const clearOauth = buildCookie(env, cookies.oauth, '', 0);
@@ -165,7 +169,9 @@ export async function finishLogin(env, ctx, request, url, name) {
 
   const state = url.searchParams.get('state') || '';
   const cookieState = readCookie(request, cookies.oauth) || '';
+  // 형식이 틀리거나 쿠키와 맞지 않는 요청은 DB를 건드리기 전에 거부합니다.
   if (!/^[A-Za-z0-9_-]{43}$/.test(state) || !safeEqual(state, cookieState)) return fail('state');
+  await enforceLimits(env, ctx, [{ key: `oauth:${ip}`, limit: 60, window: 600 }], { ip });
 
   // state는 한 번만 쓸 수 있습니다. 읽으면서 지웁니다.
   const row = await env.DB.prepare(
@@ -197,6 +203,9 @@ export async function finishLogin(env, ctx, request, url, name) {
     if (!session || session.userId !== row.link_user_id) return fail('link');
     if (existing && existing.userId !== session.userId) return fail('linked_elsewhere');
     if (!existing) {
+      // 한 계정에 같은 서비스의 로그인은 하나만 연결할 수 있습니다.
+      const same = await env.DB.prepare('SELECT 1 AS found FROM identities WHERE user_id = ?1 AND provider = ?2').bind(session.userId, name).first();
+      if (same) return fail('link');
       await env.DB.prepare('INSERT INTO identities (id, user_id, provider, provider_uid, created_at) VALUES (?1, ?2, ?3, ?4, ?5)')
         .bind(newId(), session.userId, name, identity.uid, now())
         .run();
