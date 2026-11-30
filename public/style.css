@@ -924,3 +924,8 @@ textarea.field__input {
     color: #000;
   }
 }
+
+/* hidden 속성은 다른 display 규칙보다 항상 우선합니다(숨긴 폼·버튼이 보이지 않게). */
+[hidden] {
+  display: none !important;
+}

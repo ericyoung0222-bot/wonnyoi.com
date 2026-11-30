@@ -608,5 +608,7 @@ if (isMain) try {
 } finally {
   server?.close();
 }
-console.log(`\n${passed}개 통과, ${failed}개 실패`);
-if (isMain) process.exit(failed === 0 ? 0 : 1);
+if (isMain) {
+  console.log(`\n${passed}개 통과, ${failed}개 실패`);
+  process.exit(failed === 0 ? 0 : 1);
+}

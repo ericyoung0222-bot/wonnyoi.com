@@ -32,7 +32,7 @@ try {
   page.on('pageerror', (error) => errors.push(String(error)));
   page.on('request', (request) => {
     const url = request.url();
-    if (!url.startsWith(BASE) && !url.startsWith('http://127.0.0.1:8799') && !url.startsWith('https://challenges.cloudflare.com')) outside.push(url);
+    if (!url.startsWith(BASE) && !url.startsWith('http://127.0.0.1:8799') && !url.startsWith('https://challenges.cloudflare.com') && !url.startsWith('blob:https://challenges.cloudflare.com')) outside.push(url);
   });
   const pwned = () => page.evaluate(() => window.__pwn ?? null);
 
@@ -81,7 +81,7 @@ try {
   // 수정
   await entry.locator('button').first().click();
   await entry.locator('textarea').fill('고친 글 <i>기울임</i>');
-  await entry.locator('.entry__tools .btn').first().click();
+  await entry.locator('.entry__tools:not([hidden]) .btn').first().click();
   await page.waitForFunction(() => document.querySelector('[data-js="list"] .entry__body')?.textContent === '고친 글 <i>기울임</i>', null, { timeout: 10000 }).catch(() => {});
   check('U6 내 글 수정', (await entry.locator('.entry__body').innerText()) === '고친 글 <i>기울임</i>' && (await entry.locator('i').count()) === 0);
 
@@ -133,7 +133,10 @@ try {
   await adminContext.close();
 
   // 토큰 없는 브라우저는 관리자 화면을 볼 수 없음
+  const errorsBeforeAdmin = errors.length;
   await page.goto(`${BASE}/admin/`, { waitUntil: 'load' });
+  // 거부(403)는 기대한 결과이므로 이때 생긴 콘솔 오류는 세지 않습니다.
+  errors.length = errorsBeforeAdmin;
   check('M13 일반 로그인 브라우저는 관리자 화면 접근 불가', (await page.locator('[data-js="letter-list"]').count()) === 0);
 
   // 계정: 닉네임 변경 → 로그아웃
@@ -146,7 +149,7 @@ try {
   await page.locator('[data-js="logout"]').click();
   await page.waitForURL(`${BASE}/`);
   await page.goto(`${BASE}/account`, { waitUntil: 'load' });
-  await page.waitForURL(//login/, { timeout: 10000 }).catch(() => {});
+  await page.waitForURL((url) => url.pathname === '/login', { timeout: 10000 }).catch(() => {});
   check('U9 로그아웃하면 계정 화면이 로그인으로 넘어감', page.url().startsWith(`${BASE}/login`));
 
   check('X6 방문 내내 심은 스크립트가 한 번도 실행되지 않음', (await pwned()) === null);
