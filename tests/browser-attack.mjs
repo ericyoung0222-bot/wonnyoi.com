@@ -20,7 +20,7 @@ const XSS_TITLE = '<b onmouseover=window.__pwn=5>제목</b>';
 const server = await startMock();
 const browser = await chromium.launch({ channel: 'msedge' });
 try {
-  sql('DELETE FROM rate_limits; DELETE FROM letters; DELETE FROM guestbook; DELETE FROM sessions; DELETE FROM oauth_states; DELETE FROM identities; DELETE FROM users;');
+  sql('DELETE FROM rate_limits; DELETE FROM letters; DELETE FROM guestbook; DELETE FROM sessions; DELETE FROM oauth_used; DELETE FROM identities; DELETE FROM users;');
   await resetLimits();
 
   const context = await browser.newContext({ locale: 'ko-KR' });
@@ -78,6 +78,19 @@ try {
   });
   check('X3 스크립트가 든 방명록 글이 글자로만 보임', entryState !== null && entryState.text === XSS_BODY && entryState.bad === 0 && (await pwned()) === null, JSON.stringify(entryState) + ' ' + (await page.locator('[data-js="form-status"]').innerText().catch(() => '')));
   check('U5 내 글에는 수정·삭제 버튼', (await entry.locator('button').count()) === 2);
+  check('U10 닉네임 옆에 계정 표식이 따로 붙고, 주인 배지는 없음', /^#[0-9a-f]{6}$/.test(await entry.locator('.entry__mark').innerText()) && (await entry.locator('.entry__owner').count()) === 0);
+
+  // 더블클릭·연달아 누른 클릭으로는 지워지지 않아야 합니다(레드팀: "다시 누르면 삭제"가 더블클릭 한 번에 실행됨).
+  const removeButton = entry.locator('.entry__tools button').nth(1);
+  await removeButton.dblclick();
+  await removeButton.click({ force: true }).catch(() => {});
+  await page.waitForTimeout(600);
+  check('B1 내 글 삭제: 더블클릭·빠른 세 번 클릭으로는 지워지지 않음', (await page.locator('[data-js="list"] .entry').count()) === 1 && (await removeButton.isDisabled()));
+  await page.waitForTimeout(2000);
+  check('B2 2초 뒤에는 확인 버튼이 다시 눌림 상태가 됨', !(await removeButton.isDisabled()) && (await page.locator('[data-js="list"] .entry').count()) === 1);
+  // 확인하지 않고 다른 창으로 갔다 오면 처음 상태로 돌아갑니다.
+  await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+  check('B3 다른 창으로 갔다 오면 삭제 확인이 풀림', (await removeButton.innerText()).trim() === '삭제');
 
   // 수정
   await entry.locator('button').first().click();
@@ -118,6 +131,11 @@ try {
   await adminPage.goto(`${BASE}/admin/`, { waitUntil: 'load' });
   await adminPage.locator('[data-js="letter-list"] .entry').first().waitFor({ state: 'visible', timeout: 15000 }).catch(() => {});
   check('M10 관리자 화면에 받은 편지가 보임', (await adminPage.locator('[data-js="letter-list"] .entry').count()) === 1, adminErrors.join(' | '));
+  const senderShown = await adminPage.evaluate(() => {
+    const row = document.querySelector('[data-js="letter-list"] .entry');
+    return { name: row?.querySelector('.entry__sender')?.textContent ?? '', mark: row?.querySelector('.entry__mark')?.textContent ?? '', bad: row?.querySelectorAll('img,script').length ?? -1 };
+  });
+  check('M18 관리자 목록의 보낸 사람은 이름과 표식이 서로 다른 요소', senderShown.name === XSS_NICK.slice(0, 20) && /^ #[0-9a-f]{6}$/.test(senderShown.mark) && senderShown.bad === 0, JSON.stringify(senderShown));
   await adminPage.locator('[data-js="letter-list"] .entry button').click();
   await adminPage.waitForFunction(() => !document.querySelector('[data-js="reader"]').hidden, null, { timeout: 10000 }).catch(() => {});
   const read = await adminPage.evaluate(() => {
@@ -147,8 +165,40 @@ try {
   await page.locator('[data-js="nickname-form"] button').click();
   await page.waitForFunction(() => document.querySelector('[data-js="status"]')?.classList.contains('is-ok'), null, { timeout: 10000 }).catch(() => {});
   check('U8 닉네임 변경', await page.evaluate(() => document.querySelector('[data-js="status"]').classList.contains('is-ok')));
+  const errorsBeforeNickname = errors.length;
+  await page.locator('[data-js="nickname"]').fill('관리자');
+  await page.locator('[data-js="nickname-form"] button').click();
+  await page.waitForFunction(() => document.querySelector('[data-js="status"]')?.classList.contains('is-error'), null, { timeout: 10000 }).catch(() => {});
+  // 거부(400)는 기대한 결과이므로 이때 생긴 콘솔 오류는 세지 않습니다.
+  errors.length = errorsBeforeNickname;
+  check('U11 관리자로 보이는 닉네임은 안내 문구와 함께 거부', (await page.locator('[data-js="status"]').innerText()).includes('쓸 수 없는 닉네임'));
+  check('U12 계정 화면에 처음 가입한 로그인 방식 표시', (await page.locator('[data-js="linked"] .tag').innerText()).includes('처음 가입한 방식'));
+
+  // 계정 삭제도 더블클릭으로는 실행되지 않아야 합니다.
+  const deletes = [];
+  page.on('request', (request) => {
+    if (request.method() === 'DELETE') deletes.push(request.url());
+  });
+  await page.locator('[data-js="delete"]').dblclick();
+  await page.locator('[data-js="delete"]').click({ force: true }).catch(() => {});
+  await page.waitForTimeout(800);
+  const stillThere = await page.evaluate(async () => (await (await fetch('/api/me')).json()).data.user !== null);
+  check('B4 계정 삭제: 더블클릭·빠른 세 번 클릭으로는 삭제 요청이 나가지 않음', deletes.length === 0 && stillThere, deletes.join(', '));
+
   await page.locator('[data-js="logout"]').click();
   await page.waitForURL(`${BASE}/`);
+  // 주소의 error 값에 자바스크립트 기본 속성 이름을 넣어도 문구로 나오지 않아야 합니다.
+  const oddErrors = [];
+  for (const name of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
+    await page.goto(`${BASE}/login?error=${name}`, { waitUntil: 'load' });
+    await page.locator('[data-js="providers"] a').first().waitFor({ state: 'visible', timeout: 15000 }).catch(() => {});
+    if (await page.locator('[data-js="status"]').isVisible()) oddErrors.push(name);
+  }
+  check('B5 /login?error=constructor 같은 값은 오류 문구로 나오지 않음', oddErrors.length === 0, oddErrors.join(','));
+  check('B6 글·편지 입력 칸은 브라우저가 내용을 기억해 되살리지 않도록 설정', await page.evaluate(async () => {
+    const pages = await Promise.all(['/guestbook', '/letter'].map(async (path) => (await fetch(path)).text()));
+    return pages.every((html) => /<form[^>]*autocomplete="off"/.test(html));
+  }));
   await page.goto(`${BASE}/account`, { waitUntil: 'load' });
   await page.waitForURL((url) => url.pathname === '/login', { timeout: 10000 }).catch(() => {});
   check('U9 로그아웃하면 계정 화면이 로그인으로 넘어감', page.url().startsWith(`${BASE}/login`));

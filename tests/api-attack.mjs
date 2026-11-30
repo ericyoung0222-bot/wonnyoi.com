@@ -44,8 +44,14 @@ class Jar {
   }
 }
 
-async function call(method, path, { jar, json, body, headers = {}, origin = BASE } = {}) {
+// 로컬에서는 요청마다 가짜 접속 주소를 붙입니다(실서버에서는 Cloudflare가 이 헤더를 덮어쓰므로 붙이지 않습니다).
+// resetLimits()를 부를 때마다 새 주소로 바뀌어, 앞 단계의 요청 수가 뒤 단계의 IP 제한에 걸리지 않습니다.
+let testIpIndex = 1;
+const testIp = () => `198.51.${Math.floor(testIpIndex / 250) % 250}.${(testIpIndex % 250) + 1}`;
+
+async function call(method, path, { jar, json, body, headers = {}, origin = BASE, ip } = {}) {
   const sent = { ...headers };
+  if (!LIVE && !('cf-connecting-ip' in sent)) sent['cf-connecting-ip'] = ip ?? testIp();
   if (jar && jar.cookies.size > 0) sent.cookie = jar.header();
   if (origin !== null && method !== 'GET') sent.origin = origin;
   let payload = body;
@@ -148,7 +154,8 @@ function startMock() {
 
     if (url.pathname.endsWith('/token')) {
       const entry = mock.codes.get(form.get('code'));
-      mock.codes.delete(form.get('code'));
+      // reuseCode: 로그인 서비스가 같은 코드를 두 번 받아 주는 (있어서는 안 되는) 경우를 흉내 냅니다.
+      if (!mock.flags.reuseCode) mock.codes.delete(form.get('code'));
       const verifier = form.get('code_verifier') ?? '';
       const challengeOk = entry && entry.method === 'S256' && createHash('sha256').update(verifier).digest('base64url') === entry.challenge;
       const secretOk = form.get('client_secret') === `test-${provider}-secret`;
@@ -173,6 +180,8 @@ function startMock() {
     if (url.pathname === '/kakao/user') {
       const entry = mock.codes.get((req.headers.authorization || '').replace('Bearer ', ''));
       if (!entry) return send(401, { msg: 'no' });
+      // raw: JSON 글자를 그대로 보냅니다(자바스크립트 숫자로 정확히 적을 수 없는 큰 ID를 시험할 때).
+      if (entry.user.raw) return send(200, entry.user.raw);
       return send(200, { id: entry.user.id, kakao_account: { profile: { nickname: entry.user.nickname } } });
     }
     return send(404, { error: 'mock_not_found' });
@@ -198,11 +207,22 @@ function sql(command) {
   });
 }
 
-// 횟수 제한 기록을 비웁니다(DB의 기록 + Worker가 메모리에 기억해 둔 거부 목록).
+// 횟수 제한 기록을 비웁니다(DB의 기록 + Worker가 메모리에 기억해 둔 횟수표). 가짜 접속 주소도 새것으로 바꿉니다.
 async function resetLimits() {
   sql('DELETE FROM rate_limits');
+  testIpIndex += 1;
   await call('GET', '/api/config', { headers: { 'x-test-reset': '1' } });
 }
+
+// 시간 칸이 바뀌는 순간에 걸치면 횟수를 정확히 셀 수 없으므로, 경계가 가까우면 넘어갈 때까지 기다립니다.
+async function awayFromBoundary(windowSeconds, margin) {
+  const left = windowSeconds - ((Date.now() / 1000) % windowSeconds);
+  if (left < margin) await new Promise((resolve) => setTimeout(resolve, (left + 1) * 1000));
+}
+
+const scalar = (command) => Number(/"n":\s*(-?\d+)/.exec(sql(command))?.[1]);
+// 서로 다른 /64 대역의 IPv6 주소. same48이면 모두 한 /48 안에 있습니다.
+const v6 = (index, same48 = true) => (same48 ? `2001:db8:aa:${index.toString(16)}::1` : `2001:db8:${index.toString(16)}:1::1`);
 
 const leaks = (text) => /\bat \w+ \(|\.js:\d+|D1_|SQLITE|syntax error|stack|prepare\(|SELECT |INSERT /i.test(text);
 const hasCors = (headers) => [...headers.keys()].some((name) => name.toLowerCase().startsWith('access-control-'));
@@ -293,7 +313,7 @@ async function publicChecks() {
 /* ---------- 로그인해서 하는 공격 (로컬 전용) ---------- */
 
 async function localChecks() {
-  sql('DELETE FROM rate_limits; DELETE FROM letters; DELETE FROM guestbook; DELETE FROM sessions; DELETE FROM oauth_states; DELETE FROM identities; DELETE FROM users; DELETE FROM security_events;');
+  sql('DELETE FROM rate_limits; DELETE FROM letters; DELETE FROM guestbook; DELETE FROM sessions; DELETE FROM oauth_used; DELETE FROM identities; DELETE FROM users; DELETE FROM security_events;');
   const kakaoA = { id: 1000000 + (RUN % 1000000), nickname: '원영친구<b>A</b>' };
   const googleB = { id: `${RUN}7777` };
 
@@ -308,7 +328,10 @@ async function localChecks() {
   const cookieLine = a.callback.headers.getSetCookie().find((line) => line.startsWith('sid=')) || '';
   check('L5 세션 쿠키 속성 (HttpOnly, SameSite=Lax, Path=/)', /HttpOnly/i.test(cookieLine) && /SameSite=Lax/i.test(cookieLine) && /Path=\//.test(cookieLine), cookieLine.replace(/sid=[^;]+/, 'sid=…'));
   const meA = await call('GET', '/api/me', { jar: a.jar });
-  check('L6 내 정보: 닉네임과 로그인 방식만', meA.data?.data?.user?.nickname === '원영친구<b>A</b>' && Object.keys(meA.data.data.user).sort().join() === 'nickname,providers', JSON.stringify(meA.data));
+  check('L6 내 정보: 닉네임과 로그인 방식만', meA.data?.data?.user?.nickname === '원영친구<b>A</b>' && Object.keys(meA.data.data.user).sort().join() === 'linked,nickname,providers' && Object.keys(meA.data.data.user.linked[0]).sort().join() === 'linkedAt,provider,removable', JSON.stringify(meA.data));
+  const startCookie = a.start.headers.getSetCookie().find((line) => line.startsWith('oauth=')) || '';
+  const startState = new URL(a.start.location).searchParams.get('state');
+  check('L9 로그인 진행 쿠키는 암호화돼 있어 state·PKCE 값이 보이지 않음', /^oauth=v1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+;/.test(startCookie) && !startCookie.includes(startState) && /HttpOnly/i.test(startCookie), startCookie.slice(0, 40));
 
   const b = await login('google', googleB);
   check('L7 구글 로그인 성공, 닉네임 입력 화면으로', b.callback.status === 302 && b.callback.location === '/account?new=1', `${b.callback.status} ${b.callback.location}`);
@@ -331,13 +354,32 @@ async function localChecks() {
   await resetLimits();
   const reuse = await call('GET', a.back.pathname + a.back.search, { jar: new Jar() });
   check('O2 다른 브라우저가 가로챈 콜백 주소 재사용 불가', reuse.status === 302 && reuse.location.startsWith('/login?error='), reuse.location);
+  // 같은 브라우저(진행 쿠키까지 그대로)가 같은 콜백 주소를 한 번 더 보내는 경우.
+  // 로그인 서비스가 같은 코드를 두 번 받아 주더라도(reuseCode) 우리 쪽 기록 때문에 두 번째는 거부되어야 합니다.
+  // (계정 A의 세션은 뒤에서 계속 쓰므로, 로그인을 여러 번 되풀이하는 검사는 다른 계정으로 합니다. 한 계정의 세션은 5개까지만 남습니다.)
+  const kakaoO = { id: 1500000 + (RUN % 1000000), nickname: 'O 사용자' };
+  mock.flags.reuseCode = true;
   const sameJar = new Jar();
-  const first = await login('kakao', kakaoA, { jar: sameJar });
-  sameJar.cookies.set('oauth', new URL(first.start.location).searchParams.get('state'));
-  const replay = await call('GET', first.back.pathname + first.back.search, { jar: sameJar });
-  check('O3 state는 한 번만 사용 가능', replay.status === 302 && replay.location.startsWith('/login?error=state'), replay.location);
+  mock.nextUser.kakao = kakaoO;
+  const firstStart = await call('GET', '/api/auth/kakao/start', { jar: sameJar });
+  const keptCookie = sameJar.cookies.get('oauth');
+  const firstBack = new URL((await fetch(firstStart.location, { redirect: 'manual' })).headers.get('location'));
+  const firstDone = await call('GET', firstBack.pathname + firstBack.search, { jar: sameJar });
+  const replayJar = new Jar();
+  replayJar.cookies.set('oauth', keptCookie);
+  const replay = await call('GET', firstBack.pathname + firstBack.search, { jar: replayJar });
+  mock.flags.reuseCode = false;
+  check('O3 state는 한 번만 사용 가능 (로그인 서비스가 코드를 다시 받아 줘도)', firstDone.location === '/' && replay.status === 302 && replay.location === '/login?error=state' && !replayJar.cookies.has('sid'), `${firstDone.location} / ${replay.location}`);
+  const forgedCookie = new Jar();
+  forgedCookie.cookies.set('oauth', `v1.${b64url(randomBytes(12))}.${b64url(randomBytes(200))}`);
+  const forgedBack = await call('GET', `/api/auth/kakao/callback?code=x&state=${'B'.repeat(43)}`, { jar: forgedCookie });
+  const plainCookie = new Jar();
+  plainCookie.cookies.set('oauth', 'B'.repeat(43));
+  const plainBack = await call('GET', `/api/auth/kakao/callback?code=x&state=${'B'.repeat(43)}`, { jar: plainCookie });
+  check('O9 직접 만든 진행 쿠키(가짜 암호문, 예전 방식의 맨 state)로는 콜백 불가', forgedBack.location === '/login?error=state' && plainBack.location === '/login?error=state', `${forgedBack.location} / ${plainBack.location}`);
+  await resetLimits();
   for (const next of ['https://evil.example', '//evil.example', '/\\evil.example', '/%2F%2Fevil.example', 'javascript:alert(1)', '/api/auth/logout', '/ok/../../x']) {
-    const r = await login('kakao', kakaoA, { query: `?next=${encodeURIComponent(next)}` });
+    const r = await login('kakao', kakaoO, { query: `?next=${encodeURIComponent(next)}` });
     check(`O4 로그인 후 이동 주소 ${next} 는 무시`, r.callback.location === '/', r.callback.location);
   }
   mock.flags.cancel = true;
@@ -421,7 +463,8 @@ async function localChecks() {
   const mine2 = list.find((item) => item.id === post2.data.data.id);
   check('W2 끼워 넣은 필드(id, user_id, created_at, nickname 등)는 무시됨', post2.data.data.id !== forgedId && mine2 && mine2.mine === true && mine2.nickname === '원영친구<b>A</b>' && mine2.createdAt > 1000000000);
   const stored = list.find((item) => item.id === post1.data.data.id);
-  check('X1 스크립트가 든 글은 글자 그대로 저장·응답 (JSON, nosniff)', stored.body === good.body && Object.keys(stored).sort().join() === 'body,createdAt,edited,id,mine,nickname');
+  check('X1 스크립트가 든 글은 글자 그대로 저장·응답 (JSON, nosniff)', stored.body === good.body && Object.keys(stored).sort().join() === 'body,createdAt,edited,id,mark,mine,nickname,owner');
+  check('W4 방명록 글에 계정마다 고정된 표식, 주인 표시는 꺼져 있음', /^[0-9a-f]{6}$/.test(stored.mark) && stored.mark === mine2.mark && stored.owner === false, `${stored.mark} ${stored.owner}`);
   check('Q1 SQL 조각이 든 글은 글자로만 저장되고 테이블은 그대로', mine2.body.includes('DROP TABLE') && list.length === 2);
   const anonList = (await call('GET', '/api/guestbook')).data.data.items;
   check('W3 비로그인 목록에는 작성자 내부 ID가 없고 mine은 false', anonList.every((item) => item.mine === false && !('userId' in item) && !('user_id' in item)));
@@ -506,6 +549,11 @@ async function localChecks() {
     '비슷한 이메일': mintJwt(adminClaims({ email: 'admin@example.test.evil.example' })),
     '만료됨': mintJwt(adminClaims({ exp: Math.floor(Date.now() / 1000) - 5 })),
     '다른 발급자(iss)': mintJwt(adminClaims({ iss: 'https://evil.cloudflareaccess.com' })),
+    '전체 세션용 토큰(type org)': mintJwt(adminClaims({ type: 'org' })),
+    'type 없음': mintJwt(adminClaims({ type: undefined })),
+    'nbf를 글자로': mintJwt(adminClaims({ nbf: '0' })),
+    '아직 유효하지 않음(nbf 미래)': mintJwt(adminClaims({ nbf: Math.floor(Date.now() / 1000) + 3600 })),
+    '이메일 앞에 공백': mintJwt(adminClaims({ email: ' admin@example.test' })),
     '내용 변조': (() => {
       const parts = validJwt.split('.');
       return `${parts[0]}.${b64url(JSON.stringify(adminClaims({ email: 'admin@example.test', aud: ['test-aud-tag'], sub: 'tampered' })))}.${parts[2]}`;
@@ -556,22 +604,118 @@ async function localChecks() {
   const direct = await call('GET', '/api/auth/kakao/start', { headers: { 'sec-fetch-dest': 'document', 'sec-fetch-site': 'none' } });
   check('O8 다른 사이트가 이미지·링크로 부른 로그인 시작은 거부, 직접 연 것은 허용', asImage.status === 403 && crossNav.status === 403 && direct.status === 302, `${asImage.status}/${crossNav.status}/${direct.status}`);
 
-  // 한도를 넘긴 요청과 거부되는 요청을 퍼부어도 DB 쓰기가 늘지 않아야 합니다(D1 하루 쓰기 한도 소진 공격).
-  for (let i = 0; i < 70; i += 1) await call('GET', '/api/auth/google/start');
-  const countWrites = () => Number(/"n":\s*(\d+)/.exec(sql('SELECT (SELECT count(*) FROM oauth_states) + (SELECT coalesce(sum(count), 0) FROM rate_limits) + (SELECT count(*) FROM security_events) AS n'))?.[1]);
-  const beforeFlood = countWrites();
-  let floodDenied = 0;
-  for (let i = 0; i < 40; i += 1) if ((await call('GET', '/api/auth/google/start')).status === 429) floodDenied += 1;
-  for (let i = 0; i < 20; i += 1) await call('POST', '/api/guestbook', { origin: 'https://evil.example', json: { body: 'x' } });
-  for (let i = 0; i < 20; i += 1) await call('GET', '/api/admin/letters');
-  for (let i = 0; i < 20; i += 1) await call('GET', `/api/auth/kakao/callback?code=x&state=${'A'.repeat(43)}`);
-  const growth = countWrites() - beforeFlood;
-  check('R4 한도 초과·거부 요청 100개를 퍼부어도 DB 쓰기는 조금만 늘어남', floodDenied === 40 && growth <= 35, `거부 ${floodDenied}, 쓰기 +${growth}`);
+  // ----- 레드팀이 찾은 것: 로그인하지 않은 요청으로 DB 쓰기 한도를 소진시키기 -----
+  // 로그인하지 않은 요청은 아무리 보내도 DB에 한 행도 쓰지 않아야 합니다.
+  await awayFromBoundary(600, 30);
+  await resetLimits();
+  const inBatches = async (count, make) => {
+    const out = [];
+    for (let from = 0; from < count; from += 50) out.push(...(await Promise.all(Array.from({ length: Math.min(50, count - from) }, (_, i) => make(from + i)))));
+    return out;
+  };
+  const dbRows = () => scalar('SELECT (SELECT count(*) FROM oauth_used) + (SELECT coalesce(sum(count), 0) FROM rate_limits) + (SELECT count(*) FROM sessions) + (SELECT count(*) FROM users) AS n');
+  const eventRows = () => scalar('SELECT count(*) AS n FROM security_events');
+  const rowsBefore = dbRows();
+  const eventsBefore = eventRows();
+  // (1) 한 /48 안에서 /64를 바꿔 가며 300번 로그인 시작: 통과는 하지만 DB에는 아무것도 남지 않음
+  const rotated = await inBatches(300, (i) => call('GET', '/api/auth/google/start', { ip: v6(i + 1) }));
+  // (2) 한 주소에서 100번: 60번 뒤로는 거부
+  const oneAddress = [];
+  for (let i = 0; i < 100; i += 1) oneAddress.push(await call('GET', '/api/auth/google/start', { ip: '203.0.113.77' }));
+  // (3) 거부되는 요청 세 종류를 60번씩 (다른 Origin의 POST, 토큰 없는 관리자 API, 가짜 콜백)
+  await inBatches(60, () => call('POST', '/api/guestbook', { origin: 'https://evil.example', json: { body: 'x' }, ip: '203.0.113.78' }));
+  await inBatches(60, () => call('GET', '/api/admin/letters', { ip: '203.0.113.79' }));
+  await inBatches(60, () => call('GET', `/api/auth/kakao/callback?code=x&state=${'A'.repeat(43)}`, { ip: '203.0.113.80' }));
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  const rowGrowth = dbRows() - rowsBefore;
+  const eventGrowth = eventRows() - eventsBefore;
+  const passed302 = rotated.filter((r) => r.status === 302 && (r.location || '').startsWith(MOCK)).length;
+  const refused = oneAddress.filter((r) => r.location === '/login?error=rate').length;
+  check('R4 비로그인 요청 580개(/64를 바꿔 가며 300, 한 주소 100, 거부 요청 180)에 DB 쓰기 0행', passed302 === 300 && rowGrowth === 0, `통과 ${passed302}, 쓰기 +${rowGrowth}`);
+  check('R5 한 주소의 로그인 시작은 10분에 60번까지', refused === 40, refused);
+  check('R6 거부 기록은 종류별 1분 10건까지만 DB에 남음', eventGrowth <= 60, `기록 +${eventGrowth}`);
+  // (4) 한 /48 대역 전체에도 상한이 있음: /64 700곳에서 보내면 600번 뒤로는 거부
+  const wideFlood = await inBatches(700, (i) => call('GET', '/api/auth/kakao/start', { ip: `2001:db8:bb:${(i + 1).toString(16)}::1` }));
+  const wideRefused = wideFlood.filter((r) => r.location === '/login?error=rate').length;
+  check('R7 IPv6 /48 대역 전체에도 로그인 시작 상한 (/64를 바꿔도 600번까지)', wideRefused === 100 && dbRows() - rowsBefore === 0, wideRefused);
+  // (5) 읽기 요청도 IP당 1분 150번까지
+  await awayFromBoundary(60, 8);
+  const reads = await inBatches(200, () => call('GET', '/api/guestbook', { ip: '203.0.113.81' }));
+  check('R8 읽기 요청도 IP당 횟수 제한 (1분 150번, 넘으면 DB를 읽기 전에 거부)', reads.filter((r) => r.status === 200).length === 150 && reads.filter((r) => r.status === 429).length === 50, reads.filter((r) => r.status === 429).length);
+  await resetLimits();
+
+  // 같은 순간에 몰린 요청: 한도만큼만 통과하고, DB의 횟수도 한도를 넘지 않음
+  const burstUser = await login('kakao', { id: 4100000 + (RUN % 1000000), nickname: '몰아치기' });
+  const burstToken = await csrfOf(burstUser.jar);
+  const burst = await Promise.all(Array.from({ length: 60 }, (_, i) => call('POST', '/api/guestbook', { jar: burstUser.jar, json: { body: `몰아치기 ${i}`, turnstile: 'good-token' }, headers: { 'x-csrf-token': burstToken } })));
+  const burstCount = scalar("SELECT coalesce(max(count), 0) AS n FROM rate_limits WHERE key LIKE 'gb:%'");
+  check('R9 같은 순간의 글 60개 중 3개만 통과, DB 횟수도 3', burst.filter((r) => r.status === 201).length === 3 && burst.filter((r) => r.status === 429).length === 57 && burstCount === 3, `${burst.filter((r) => r.status === 201).length}개 통과, 횟수 ${burstCount}`);
+  // 봇 검사에 실패한 시도는 글 수 한도에 들어가지 않음
+  await resetLimits();
+  const failedTries = [];
+  for (let i = 0; i < 5; i += 1) failedTries.push((await write(burstUser.jar, 'POST', '/api/guestbook', { body: '봇 검사 실패', turnstile: 'forged' })).status);
+  const dayCount = scalar("SELECT coalesce(sum(count), 0) AS n FROM rate_limits WHERE key LIKE 'gb%'");
+  check('R10 봇 검사에 실패한 시도는 하루 한도를 쓰지 않음', failedTries.every((s) => s === 403) && dayCount === 0, `${failedTries.join(',')} 횟수 ${dayCount}`);
+
+  // 가입 → 삭제 → 다시 가입 되풀이: 같은 로그인은 하루 3번까지만 새로 가입
+  await resetLimits();
+  const loopUser = { id: 4200000 + (RUN % 1000000), nickname: '되풀이' };
+  const loopResults = [];
+  for (let i = 0; i < 5; i += 1) {
+    const round = await login('kakao', loopUser);
+    loopResults.push(round.callback.location);
+    if (round.jar.cookies.has('sid')) await write(round.jar, 'DELETE', '/api/me');
+  }
+  check('R11 가입·삭제 되풀이는 하루 3번까지 (4번째 가입부터 거부)', loopResults.slice(0, 3).every((l) => l === '/') && loopResults[3] === '/login?error=rate' && loopResults[4] === '/login?error=rate', loopResults.join(' '));
+  // 한 계정의 세션은 5개까지만 남음
+  await awayFromBoundary(3600, 20);
+  await resetLimits();
+  const manyUser = { id: 4300000 + (RUN % 1000000), nickname: '여러기기' };
+  for (let i = 0; i < 7; i += 1) await login('kakao', manyUser);
+  const sessionCount = scalar(`SELECT count(*) AS n FROM sessions WHERE user_id = (SELECT user_id FROM identities WHERE provider_uid = '${manyUser.id}')`);
+  check('S3 한 계정의 세션은 최근 5개까지만 남음', sessionCount === 5, sessionCount);
+  // 한 계정으로 로그인을 끝없이 되풀이할 수 없음 (1시간 10번)
+  const hammer = [];
+  for (let i = 0; i < 5; i += 1) hammer.push((await login('kakao', manyUser)).callback.location);
+  check('R12 한 계정의 로그인은 1시간 10번까지', hammer.slice(0, 3).every((l) => l === '/') && hammer[3] === '/login?error=rate' && hammer[4] === '/login?error=rate', hammer.join(' '));
+  await resetLimits();
+
+  // 카카오가 준 값 검증
+  const big = await login('kakao', { raw: '{"id":9007199254740993,"kakao_account":{"profile":{"nickname":"big"}}}' });
+  const bigEdge = await login('kakao', { raw: '{"id":9007199254740992,"kakao_account":{"profile":{"nickname":"big"}}}' });
+  const zeroPad = await login('kakao', { raw: '{"id":"0007","kakao_account":{"profile":{"nickname":"zero"}}}' });
+  check('K5 정확히 표현할 수 없는 큰 카카오 ID·0으로 시작하는 ID는 거부', big.callback.location === '/login?error=provider' && bigEdge.callback.location === '/login?error=provider' && zeroPad.callback.location === '/login?error=provider', `${big.callback.location} ${bigEdge.callback.location} ${zeroPad.callback.location}`);
+  const blankNick = await login('kakao', { id: 4400000 + (RUN % 1000000), nickname: cp(0x2800, 0x2800, 0x2800) });
+  const reservedNick = await login('kakao', { id: 4500000 + (RUN % 1000000), nickname: '관 리 자' });
+  const hashNick = await login('kakao', { id: 4600000 + (RUN % 1000000), nickname: `친구 #a1b2c3${cp(0x202e)}` });
+  const nickOf = async (result) => (await call('GET', '/api/me', { jar: result.jar })).data.data.user.nickname;
+  check('K6 카카오 닉네임도 같은 규칙으로 검사 (빈칸뿐·관리자 흉내는 기본 이름, #는 뺌)', blankNick.callback.location === '/account?new=1' && (await nickOf(blankNick)) === '방문자' && (await nickOf(reservedNick)) === '방문자' && (await nickOf(hashNick)) === '친구 a1b2c3', `${await nickOf(blankNick)} / ${await nickOf(reservedNick)} / ${await nickOf(hashNick)}`);
+
+  // 닉네임·본문 규칙
+  const badNicks = ['a#b', `a${cp(0xff03)}b`, '관리자', 'ADMIN', '신 원영', 'won.nyoi', cp(0x2800), cp(0xfffc), cp(0xffff), cp(0x378), `x${cp(0xe0020).repeat(5)}`];
+  const badNickResults = [];
+  for (const nickname of badNicks) badNickResults.push((await write(hashNick.jar, 'PATCH', '/api/me', { nickname })).status);
+  const okNick = await write(hashNick.jar, 'PATCH', '/api/me', { nickname: '원영이 친구' });
+  check('V5 닉네임에 #, 주인·관리자 이름, 빈칸으로 보이는 글자 불가', badNickResults.every((s) => s === 400) && okNick.status === 200, `${badNickResults.join(',')} / ${okNick.status}`);
+  const stacked = [`a${(cp(0x301, 0x301) + cp(0xe0020)).repeat(20)}`, `a${(cp(0x301, 0x301) + cp(0x200d)).repeat(20)}`, `${cp(0xf40)}${(cp(0xf90, 0xf90) + cp(0x200d)).repeat(10)}`];
+  const stackedResults = [];
+  for (const body of stacked) stackedResults.push((await write(jar, 'PATCH', `/api/guestbook/${post2.data.data.id}`, { body })).status);
+  check('V6 보이지 않는 글자를 끼워 결합 문자를 쌓는 우회 거부', stackedResults.every((s) => s === 400), stackedResults.join(','));
+  const lines16 = await write(jar, 'PATCH', `/api/guestbook/${post2.data.data.id}`, { body: Array.from({ length: 16 }, () => 'a').join('\n') });
+  const lines15 = await write(jar, 'PATCH', `/api/guestbook/${post2.data.data.id}`, { body: Array.from({ length: 15 }, () => 'a').join('\n') });
+  const tallLetter = await write(jar, 'POST', '/api/letters', { title: '줄바꿈', body: Array.from({ length: 101 }, () => 'a').join('\n'), turnstile: 'good-token' });
+  check('V7 한 글자씩 줄을 바꿔 화면을 차지하는 글 거부 (방명록 15줄, 편지 100줄)', lines16.status === 400 && lines16.data.error === 'too_many_lines' && lines15.status === 200 && tallLetter.status === 400, `${lines16.status}/${lines15.status}/${tallLetter.status}`);
   await resetLimits();
 
   sql(`UPDATE letters SET open_at = NULL WHERE id = '${sealedLetter.data.data.id}'`);
   const forcedOpen = await call('GET', `/api/admin/letters/${sealedLetter.data.data.id}`, { headers: adminHeaders(validJwt) });
-  check('P8 DB에서 개봉일을 지워 봉인을 풀려 해도 본문이 복호화되지 않음', forcedOpen.status === 500 && !forcedOpen.text.includes('봉인된 비밀') && !leaks(forcedOpen.text), forcedOpen.status);
+  const forcedRead = await call('POST', `/api/admin/letters/${sealedLetter.data.data.id}/read`, { headers: adminHeaders(validJwt, { 'x-admin-request': '1' }), json: {} });
+  const readAtAfter = sql(`SELECT read_at FROM letters WHERE id = '${sealedLetter.data.data.id}'`);
+  check('P8 DB에서 개봉일을 지워 봉인을 풀려 해도 본문이 복호화되지 않음', forcedOpen.status === 422 && forcedOpen.data.error === 'unreadable' && !forcedOpen.text.includes('봉인된 비밀') && !leaks(forcedOpen.text), forcedOpen.status);
+  check('P9 풀 수 없는 편지는 읽음으로 표시되지 않음', forcedRead.status === 422 && /"read_at":\s*null/.test(readAtAfter), `${forcedRead.status}`);
+  const exportBroken = await call('GET', '/api/admin/letters/export', { headers: adminHeaders(validJwt) });
+  const exportedItems = exportBroken.data?.data?.items ?? [];
+  check('P10 풀 수 없는 편지가 섞여 있어도 내보내기는 계속됨 (그 편지만 본문 없음)', exportBroken.status === 200 && exportedItems.length === 2 && exportedItems.filter((item) => item.body === null).length === 1 && exportedItems.some((item) => typeof item.body === 'string' && item.body.includes('본문 비밀')), `${exportBroken.status} ${exportedItems.map((item) => typeof item.body).join(',')}`);
   const tagged = (await call('GET', '/api/admin/letters', { headers: adminHeaders(validJwt) })).data.data.items;
   check('M14 관리자 목록에 계정마다 고정된 보낸 사람 표식', tagged.length === 2 && tagged.every((item) => /^[A-Za-z0-9_-]{6}$/.test(item.sender)) && tagged[0].sender === tagged[1].sender);
 
@@ -588,6 +732,75 @@ async function localChecks() {
   const viaKakao = await login('kakao', kakaoB);
   check('K3 연결한 방식으로 로그인하면 같은 계정', (await call('GET', '/api/me', { jar: viaKakao.jar })).data.data.user.providers.length === 2);
 
+  // ----- 레드팀이 찾은 것: 잠깐 빌린 세션으로 자기 로그인을 남의 계정에 연결해 두기 -----
+  await resetLimits();
+  const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const cUser = { id: `${RUN}8888` };
+  const cKakao = { id: 2700000 + (RUN % 1000000), nickname: 'C의 카카오' };
+  const c = await login('google', cUser);
+  sql('UPDATE sessions SET created_at = created_at - 3600');
+  const staleLink = await call('GET', '/api/auth/kakao/start?link=1', { jar: c.jar });
+  sql('UPDATE sessions SET created_at = created_at + 3600');
+  check('K7 로그인한 지 오래된 세션으로는 다른 로그인 방식을 연결할 수 없음', staleLink.status === 302 && staleLink.location === '/account?notice=relogin', staleLink.location);
+  const linkedEvents = () => scalar("SELECT count(*) AS n FROM security_events WHERE type = 'identity_linked'");
+  const linkedBefore = linkedEvents();
+  const cLink = await login('kakao', cKakao, { jar: c.jar, query: '?link=1' });
+  await pause(300);
+  const cMe = (await call('GET', '/api/me', { jar: c.jar })).data.data.user;
+  check('K8 연결하면 기록이 남고, 계정 화면에 처음 방식과 나중에 연결한 방식이 구분됨', cLink.callback.location === '/account' && linkedEvents() === linkedBefore + 1 && cMe.linked.map((item) => `${item.provider}:${item.removable}`).join() === 'google:false,kakao:true', JSON.stringify(cMe.linked));
+  // 연결해 둔 로그인(카카오)으로 들어온 사람은 원래 로그인(구글)을 뗄 수 없고, 원래 주인은 그 연결을 뗄 수 있음
+  const intruder = await login('kakao', cKakao);
+  const dropFirst = await write(intruder.jar, 'DELETE', '/api/me/identities/google');
+  const dropNoToken = await call('DELETE', '/api/me/identities/kakao', { jar: c.jar });
+  const dropLinked = await write(c.jar, 'DELETE', '/api/me/identities/kakao');
+  const dropAgain = await write(c.jar, 'DELETE', '/api/me/identities/kakao');
+  const intruderAfter = (await call('GET', '/api/me', { jar: intruder.jar })).data.data.user;
+  const cAfter = (await call('GET', '/api/me', { jar: c.jar })).data.data.user;
+  check('K9 처음 가입한 방식은 해제 불가, 연결한 방식은 CSRF 토큰이 있어야 해제', dropFirst.status === 409 && dropFirst.data.error === 'first_identity' && dropNoToken.status === 403 && dropLinked.status === 200 && dropAgain.status === 404 && cAfter?.providers.join() === 'google', `${dropFirst.status}/${dropNoToken.status}/${dropLinked.status}/${dropAgain.status}`);
+  const kakaoAgain = await login('kakao', cKakao);
+  const kakaoAgainMe = (await call('GET', '/api/me', { jar: kakaoAgain.jar })).data.data.user;
+  check('K10 해제하면 그 방식으로 들어와 있던 세션이 끊기고, 그 로그인은 더 이상 이 계정으로 들어오지 못함', intruderAfter === null && kakaoAgainMe.providers.join() === 'kakao', JSON.stringify(kakaoAgainMe));
+
+  // 보낸 사람 이름: 편지에는 보낼 때의 닉네임이 남음
+  await write(c.jar, 'PATCH', '/api/me', { nickname: 'C처음' });
+  const cLetter = await write(c.jar, 'POST', '/api/letters', { title: `이름 고정 ${RUN}`, body: '본문', turnstile: 'good-token' });
+  await write(c.jar, 'PATCH', '/api/me', { nickname: 'C나중' });
+  const cRow = (await call('GET', '/api/admin/letters', { headers: adminHeaders(validJwt) })).data.data.items.find((item) => item.id === cLetter.data?.data?.id);
+  check('M15 편지를 보낸 뒤 닉네임을 바꿔도 받은 편지에는 보낼 때의 이름이 남음', cRow?.senderName === 'C처음' && cRow.nickname === 'C나중' && /^[0-9a-f]{6}$/.test(cRow.sender), JSON.stringify(cRow));
+
+  // 주인 표시: 관리자만 지정할 수 있고, 주인과 헷갈리는 이름은 주인만 쓸 수 있음
+  const ownerHeaders = adminHeaders(validJwt, { 'x-admin-request': '1' });
+  const ownerNoLogin = await call('POST', '/api/admin/owner', { headers: ownerHeaders, json: {} });
+  const ownerByUser = await write(c.jar, 'POST', '/api/admin/owner', {});
+  const reservedBefore = await write(c.jar, 'PATCH', '/api/me', { nickname: '원영' });
+  const ownerSet = await call('POST', '/api/admin/owner', { jar: c.jar, headers: ownerHeaders, json: {} });
+  const reservedAfter = await write(c.jar, 'PATCH', '/api/me', { nickname: '원영' });
+  const cPost = await write(c.jar, 'POST', '/api/guestbook', { body: '주인 글', turnstile: 'good-token' });
+  const ownerItems = (await call('GET', '/api/guestbook')).data.data.items;
+  check(
+    'M16 주인 표시는 관리자만 지정, 배지는 주인 글에만, 주인 이름은 주인만',
+    ownerNoLogin.status === 409 && ownerByUser.status === 403 && reservedBefore.status === 400 && ownerSet.status === 200 && reservedAfter.status === 200 && ownerItems.find((item) => item.id === cPost.data?.data?.id)?.owner === true && ownerItems.filter((item) => item.owner).length === 1,
+    `${ownerNoLogin.status}/${ownerByUser.status}/${reservedBefore.status}/${ownerSet.status}/${reservedAfter.status}`,
+  );
+
+  // 관리자 목록: 500개를 넘어도 끝까지 이어 볼 수 있음
+  sql("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 520) INSERT INTO guestbook (id, user_id, body, created_at) SELECT printf('PAGE%018d', i), (SELECT id FROM users LIMIT 1), 'page ' || i, 1700000000 + i FROM n");
+  const pagedIds = new Set();
+  let pageCursor = null;
+  let pageCount = 0;
+  let firstPageSize = 0;
+  do {
+    const res = await call('GET', `/api/admin/guestbook${pageCursor ? `?cursor=${encodeURIComponent(pageCursor)}` : ''}`, { headers: adminHeaders(validJwt) });
+    const data = res.data?.data ?? { items: [], nextCursor: null };
+    if (pageCount === 0) firstPageSize = data.items.length;
+    for (const item of data.items) pagedIds.add(item.id);
+    pageCursor = data.nextCursor;
+    pageCount += 1;
+  } while (pageCursor && pageCount < 30);
+  sql("DELETE FROM guestbook WHERE id LIKE 'PAGE%'");
+  const pagedSeen = [...pagedIds].filter((id) => id.startsWith('PAGE')).length;
+  check('M17 관리자 목록은 50개씩 끝까지 이어 볼 수 있음 (520개 모두 보임)', firstPageSize === 50 && pagedSeen === 520, `첫 쪽 ${firstPageSize}, 본 것 ${pagedSeen}, ${pageCount}쪽`);
+
   // 로그아웃·계정 삭제
   const outJar = viaKakao.jar;
   const outCookie = outJar.cookies.get('sid');
@@ -602,18 +815,21 @@ async function localChecks() {
   goneJar.cookies.set('sid', relog.jar.cookies.get('sid') ?? 'x');
   const afterDelete = (await call('GET', '/api/guestbook')).data.data.items;
   const adminAfter = await call('GET', '/api/admin/letters', { headers: adminHeaders(validJwt) });
-  const left = sql(`SELECT (SELECT count(*) FROM users) AS users, (SELECT count(*) FROM identities WHERE provider_uid = '${kakaoA.id}') AS ids, (SELECT count(*) FROM letters) AS letters, (SELECT count(*) FROM sessions) AS sessions`);
+  const aPostIds = [post1.data.data.id, post2.data.data.id, post3.data.data.id];
+  const aLetterIds = [openLetter.data.data.id, sealedLetter.data.data.id];
+  const left = sql(`SELECT (SELECT count(*) FROM identities WHERE provider_uid = '${kakaoA.id}') AS ids, (SELECT count(*) FROM letters WHERE id IN ('${aLetterIds.join("','")}')) AS letters, (SELECT count(*) FROM guestbook WHERE id IN ('${aPostIds.join("','")}')) AS posts`);
   check('D2 계정 삭제는 CSRF 토큰이 있어야 함', delNoToken.status === 403 && del.status === 200, `${delNoToken.status}/${del.status}`);
-  check('D3 삭제하면 글·편지·로그인 방식·세션이 모두 사라짐', afterDelete.length === 0 && adminAfter.data.data.items.length === 0 && /"ids":\s*0/.test(left) && /"letters":\s*0/.test(left) && /"users":\s*1/.test(left), left.replace(/\s+/g, ' ').slice(0, 200));
-
-  // 로그인 시도 횟수 제한
-  let limited = 0;
-  for (let i = 0; i < 70; i += 1) if ((await call('GET', '/api/auth/kakao/start')).status === 429) limited += 1;
-  check('R3 로그인 시작도 IP당 횟수 제한 (10분에 60회)', limited > 0 && limited < 70, limited);
+  check(
+    'D3 삭제하면 글·편지·로그인 방식·세션이 모두 사라짐',
+    !afterDelete.some((item) => aPostIds.includes(item.id)) && !adminAfter.data.data.items.some((item) => aLetterIds.includes(item.id)) && /"ids":\s*0/.test(left) && /"letters":\s*0/.test(left) && /"posts":\s*0/.test(left) && (await call('GET', '/api/me', { jar: goneJar })).data.data.user === null,
+    left.replace(/\s+/g, ' ').slice(0, 200),
+  );
 
   // 보안 기록
+  await pause(300);
   const events = sql('SELECT type, count(*) AS n FROM security_events GROUP BY type');
-  check('G1 보안 사건이 기록됨 (로그인 실패, CSRF 거부, 횟수 초과, 봇 검사 실패, 관리자 거부, 계정 삭제)', ['login_failed', 'csrf_rejected', 'rate_limited', 'bot_check_failed', 'admin_denied', 'account_deleted'].every((type) => events.includes(type)), events.replace(/\s+/g, ' ').slice(0, 300));
+  const expectedEvents = ['login_failed', 'csrf_rejected', 'rate_limited', 'bot_check_failed', 'admin_denied', 'account_deleted', 'identity_linked', 'identity_unlinked', 'owner_set'];
+  check('G1 보안 사건이 기록됨 (로그인 실패, CSRF 거부, 횟수 초과, 봇 검사 실패, 관리자 거부, 계정 삭제, 로그인 방식 연결·해제, 주인 지정)', expectedEvents.every((type) => events.includes(type)), events.replace(/\s+/g, ' ').slice(0, 400));
   const eventDump = sql('SELECT * FROM security_events');
   check('G2 기록에 IP 원문·본문·토큰·닉네임이 없음', !/127\.0\.0\.1|::1|good-token|원영친구|비밀|sid=/.test(eventDump));
 }

@@ -7,7 +7,8 @@
     "deploy": "wrangler deploy",
     "db:local": "wrangler d1 migrations apply wonnyoi --local",
     "db:remote": "wrangler d1 migrations apply wonnyoi --remote",
-    "test": "node tests/api-attack.mjs && node tests/browser-attack.mjs && node tests/home-attack.cjs",
+    "test": "node tests/offline-attack.mjs && node tests/api-attack.mjs && node tests/browser-attack.mjs && node tests/home-attack.cjs",
+    "test:offline": "node tests/offline-attack.mjs",
     "check:secrets": "node tests/check-secrets.mjs",
     "test:live": "node tests/api-attack.mjs https://wonnyoi.com && node tests/home-attack.cjs https://wonnyoi.com"
   },
