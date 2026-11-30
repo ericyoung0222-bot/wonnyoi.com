@@ -252,7 +252,7 @@ try {
   const stranger = await settled.login({ id: 4002, nickname: '새 사람' }, { ip: '203.0.113.61' });
   const linkTry = await settled.login({ id: 9009 }, { cookies: old.cookies, ip: '203.0.113.60', query: '?link=1', provider: 'google' });
   const relogin = await settled.login({ id: 4001, nickname: '기존 회원' }, { ip: '203.0.113.62' });
-  check('OF11 SIGNUPS_ENABLED=false: 새 가입과 새 로그인 방식 연결은 닫히고, 기존 회원 로그인은 됨', stranger.callback.location === '/login?error=closed' && linkTry.callback.location === '/login?error=closed' && settled.count('SELECT count(*) AS n FROM identities') === 1 && relogin.callback.location === '/', `${stranger.callback.location} ${linkTry.callback.location} ${relogin.callback.location}`);
+  check('OF11 SIGNUPS_ENABLED=false: 새 가입과 새 로그인 방식 연결은 닫히고, 기존 회원 로그인은 됨', stranger.callback.location === '/login?error=closed' && linkTry.callback.location === '/account?notice=closed' && settled.count('SELECT count(*) AS n FROM identities') === 1 && relogin.callback.location === '/', `${stranger.callback.location} ${linkTry.callback.location} ${relogin.callback.location}`);
 
   // 정리 작업: 한 번에 지우는 상한보다 많이 쌓여 있어도 모두 지움
   const dusty = makeApp();
@@ -276,6 +276,75 @@ try {
   const twinUser = { id: 5001, nickname: '쌍둥이' };
   const [one, two] = await Promise.all([twin.login(twinUser, { ip: '203.0.113.70' }), twin.login(twinUser, { ip: '203.0.113.71' })]);
   check('OF13 같은 사람의 첫 로그인이 겹쳐도 500 없이 계정 하나', one.callback.status === 302 && two.callback.status === 302 && twin.count('SELECT count(*) AS n FROM users') === 1 && twin.count('SELECT count(*) AS n FROM identities') === 1, `${one.callback.status}/${two.callback.status}`);
+
+  // ----- 2차 재공격에서 나온 것 -----
+
+  // 다른 사이트가 방문자의 브라우저로 보낸 요청으로 그 방문자의 한도를 채우기
+  const site = makeApp();
+  const crossImage = { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'no-cors', 'sec-fetch-dest': 'image' };
+  const visitor = await site.login({ id: 6001, nickname: '방문자A' }, { ip: '203.0.113.80' });
+  let crossRefused = 0;
+  for (let i = 0; i < 1600; i += 1) if ((await site.request('GET', '/api/config', { ip: '203.0.113.80', headers: crossImage })).status === 403) crossRefused += 1;
+  for (let i = 0; i < 40; i += 1) await site.request('GET', `/api/auth/kakao/callback?code=x&state=${'A'.repeat(43)}`, { ip: '203.0.113.80', headers: crossImage });
+  const afterPoison = await site.request('GET', '/api/me', { cookies: visitor.cookies, ip: '203.0.113.80' });
+  const adminAfterPoison = await site.request('GET', '/admin/', { ip: '203.0.113.80' });
+  advance(700);
+  const loginAfterPoison = await site.login({ id: 6001, nickname: '방문자A' }, { ip: '203.0.113.80' });
+  check('OF14 다른 사이트발 요청 1,640개는 모두 거부되고, 그 주소의 API·관리자 화면·로그인은 잠기지 않음', crossRefused === 1600 && afterPoison.status === 200 && adminAfterPoison.status === 403 && loginAfterPoison.callback.location === '/', `${crossRefused} ${afterPoison.status}/${adminAfterPoison.status}/${loginAfterPoison.callback.location}`);
+
+  // 거부된 가입 시도가 같은 주소의 가입 수를 깎기
+  const shared = makeApp();
+  const greedy = { id: 7001, nickname: '되풀이' };
+  const greedyRounds = [];
+  for (let i = 0; i < 10; i += 1) {
+    const round = await shared.login(greedy, { ip: '203.0.113.81' });
+    greedyRounds.push(round.callback.location);
+    if (round.cookies['__Host-sid']) await shared.write(round.cookies, 'DELETE', '/api/me', undefined, '203.0.113.81');
+  }
+  const neighbour = await shared.login({ id: 7002, nickname: '이웃' }, { ip: '203.0.113.81' });
+  check('OF15 한 사람이 가입 한도를 넘겨 계속 시도해도 같은 주소의 다른 사람은 가입할 수 있음', greedyRounds.filter((location) => location === '/').length === 3 && greedyRounds.filter((location) => location === '/login?error=rate').length === 7 && neighbour.callback.location === '/', `${greedyRounds.join(' ')} / ${neighbour.callback.location}`);
+
+  // 주소를 수만 개 바꿔 가며 메모리 횟수표를 가득 채워 계정 쪽 제한을 지우기
+  const crowded = makeApp();
+  advance(3600 - (now() % 3600) + 5);
+  const hammerUser = { id: 8001, nickname: '망치' };
+  const beforeFlood = [];
+  for (let i = 0; i < 12; i += 1) beforeFlood.push((await crowded.login(hammerUser, { ip: '203.0.113.82' })).callback.location);
+  for (let i = 0; i < 25000; i += 1) await crowded.request('GET', '/api/config', { ip: `10.${(i >> 16) & 255}.${(i >> 8) & 255}.${i & 255}` });
+  const afterFlood = (await crowded.login(hammerUser, { ip: '203.0.113.82' })).callback.location;
+  check('OF16 주소 25,000개로 횟수표를 채워도 계정의 로그인 제한(1시간 10번)은 지워지지 않음', beforeFlood.filter((location) => location === '/').length === 10 && afterFlood === '/login?error=rate', `${beforeFlood.filter((location) => location === '/').length} / ${afterFlood}`);
+
+  // 한 로그인의 하루 상한(DB): 메모리 제한이 매시간 새로 시작해도 하루 30번까지
+  const daily = makeApp();
+  const dailyUser = { id: 8101, nickname: '하루' };
+  let dailyOk = 0;
+  for (let hour = 0; hour < 5; hour += 1) {
+    for (let i = 0; i < 10; i += 1) if ((await daily.login(dailyUser, { ip: `203.0.113.${100 + hour}` })).callback.location === '/') dailyOk += 1;
+    advance(3600);
+  }
+  check('OF17 한 로그인으로 하루에 로그인할 수 있는 횟수는 30번까지', dailyOk === 30, dailyOk);
+
+  // 가입과 연결이 같은 초에 일어나도 "처음 가입한 방식"은 바뀌지 않음
+  let firstKept = 0;
+  for (let trial = 0; trial < 12; trial += 1) {
+    const quick = makeApp();
+    const owner = await quick.login({ id: 9000 + trial, nickname: '빠름' }, { ip: `203.0.113.${120 + trial}` });
+    await quick.login({ id: 990000 + trial }, { cookies: owner.cookies, ip: `203.0.113.${120 + trial}`, query: '?link=1', provider: 'google' });
+    const linked = (await quick.request('GET', '/api/me', { cookies: owner.cookies, ip: `203.0.113.${120 + trial}` })).data.data.user.linked;
+    if (linked.length === 2 && linked[0].provider === 'kakao' && linked[0].removable === false && linked[1].removable === true) firstKept += 1;
+  }
+  check('OF18 가입과 연결이 같은 초에 일어나도 처음 가입한 방식이 해제 불가로 남음 (12번 중 12번)', firstKept === 12, firstKept);
+
+  // 해제와 동시에 끝난 로그인: 그 방식이 이미 떼어졌으면 세션이 만들어지지 않음
+  const racing = makeApp();
+  const host = await racing.login({ id: 9501, nickname: '주인장' }, { ip: '203.0.113.140' });
+  await racing.login({ id: 995001 }, { cookies: host.cookies, ip: '203.0.113.140', query: '?link=1', provider: 'google' });
+  const hostId = racing.db.prepare('SELECT id FROM users LIMIT 1').get().id;
+  const store = await import('../src/store.js');
+  racing.db.prepare("DELETE FROM identities WHERE provider = 'google'").run();
+  const lateSession = await store.createSession(racing.env, hostId, 'google', '995001');
+  const liveSession = await store.createSession(racing.env, hostId, 'kakao', '9501');
+  check('OF19 이미 해제된 로그인 방식으로는 세션이 만들어지지 않음', lateSession === null && typeof liveSession === 'string', `${lateSession} / ${typeof liveSession}`);
 } catch (error) {
   failed += 1;
   console.error('테스트 실행 오류:', error);

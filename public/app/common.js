@@ -153,16 +153,23 @@ export function confirmClick(button, armedLabel, run, { delay = 2000, timeout = 
     armedButtons.delete(disarm);
     armedAt = 0;
     button.disabled = false;
+    button.removeAttribute('aria-disabled');
     button.replaceChildren(...original.map((node) => node.cloneNode(true)));
   };
+  // 키를 누르고 있어서 되풀이되는 입력으로는 눌리지 않게 합니다.
+  button.addEventListener('keydown', (event) => {
+    if (event.repeat) event.preventDefault();
+  });
   button.addEventListener('click', async (event) => {
     if (armedAt === 0) {
       armedAt = Date.now();
       armedButtons.add(disarm);
       fill(button, armedLabel);
-      button.disabled = true;
+      // 기다리는 동안은 "꺼진 것처럼" 보이게만 합니다. 실제로 끄면 키보드로 쓰는 사람이 버튼의 초점을 잃습니다.
+      // 이 동안의 클릭은 아래의 시간 검사에서 무시됩니다.
+      button.setAttribute('aria-disabled', 'true');
       enableTimer = window.setTimeout(() => {
-        if (armedAt !== 0) button.disabled = false;
+        if (armedAt !== 0) button.removeAttribute('aria-disabled');
       }, delay);
       timer = window.setTimeout(disarm, timeout);
       return;

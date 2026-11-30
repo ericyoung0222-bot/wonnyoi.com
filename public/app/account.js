@@ -105,12 +105,10 @@ async function accountPage() {
     showStatus(status, t('가입됐어요. 방명록에 보일 닉네임을 정해 주세요.', 'You are signed up. Choose the nickname shown in the guestbook.'), 'info');
     nickname.focus();
     nickname.select();
-  } else if (params.get('notice') === 'relogin') {
-    showStatus(
-      status,
-      t('다른 로그인 방식은 로그인한 지 10분 안에만 연결할 수 있어요. 로그아웃한 뒤 다시 로그인하고 바로 연결해 주세요.', 'You can link another sign-in method only within 10 minutes of signing in. Sign out, sign in again, then link it right away.'),
-      'info',
-    );
+  } else {
+    // 로그인 방식 연결이 거부됐을 때의 이유. 정해 둔 이름일 때만 문구로 바꿉니다.
+    const notice = lookup(LOGIN_ERRORS, params.get('notice'));
+    if (notice) showStatus(status, notice, 'error');
   }
 
   $('nickname-form').addEventListener('submit', async (event) => {
@@ -129,8 +127,7 @@ async function accountPage() {
     }
   });
 
-  await renderLinked(user, status);
-
+  // 로그아웃·삭제 버튼은 아래의 요청이 실패해도 눌리도록 먼저 연결합니다.
   $('logout').addEventListener('click', async () => {
     try {
       await api('POST', '/api/auth/logout', {});
@@ -154,6 +151,12 @@ async function accountPage() {
     },
     { delay: 3000 },
   );
+
+  try {
+    await renderLinked(user, status);
+  } catch (error) {
+    showStatus(status, errorText(error), 'error');
+  }
 }
 
 if (page === 'login') await loginPage();

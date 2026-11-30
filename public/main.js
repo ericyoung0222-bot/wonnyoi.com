@@ -1,7 +1,7 @@
 // wonnyoi.com — 언어 전환, 프로젝트 카드 그리기, 입대일 표시, 스크롤 페이드인.
 // HTML 문자열을 쓰지 않고 요소를 하나씩 만들어 넣습니다(innerHTML 금지).
 
-import { projects } from './projects.js?v=20261130c';
+import { projects } from './projects.js?v=20261201a';
 
 const root = document.documentElement;
 

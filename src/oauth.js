@@ -73,10 +73,12 @@ export async function startLogin(env, ctx, request, url, name, ip, wide) {
   let linkUserId = null;
   if (url.searchParams.get('link') === '1') {
     const session = await getSession(env, request);
-    if (session) {
-      if (now() - session.createdAt > LINK_FRESH) return redirect(env, '/account?notice=relogin');
-      linkUserId = session.userId;
-    }
+    // 세션이 끝난 줄 모르고 연결 버튼을 누른 경우: 그대로 진행하면 새 계정이 따로 만들어지므로 먼저 로그인하게 합니다.
+    if (!session) return redirect(env, '/login?next=/account');
+    if (now() - session.createdAt > LINK_FRESH) return redirect(env, '/account?notice=relogin');
+    // 방식을 해제한 뒤 하루 동안은 새로 연결할 수 없습니다(떼고 바로 다른 것을 붙이는 바꿔치기 방지).
+    if (session.relinkAfter > now()) return redirect(env, '/account?notice=link_wait');
+    linkUserId = session.userId;
   }
 
   const state = randomToken(32);
@@ -191,7 +193,6 @@ export async function finishLogin(env, ctx, request, url, name, ip, wide) {
   };
 
   if (env.LOGINS_ENABLED !== 'true') return bounce('closed');
-  if (!allowMemory(ipRules('oauthcb', ip, wide, 30, 600))) return bounce('rate');
 
   // 쿠키를 열 수 없거나, 주소의 state와 다르거나, 다른 서비스용이거나, 시간이 지났으면 DB를 건드리지 않고 거부합니다.
   const state = url.searchParams.get('state') || '';
@@ -209,6 +210,9 @@ export async function finishLogin(env, ctx, request, url, name, ip, wide) {
   ) {
     return fail('state');
   }
+  // 횟수는 이 사이트가 발급한 진행 쿠키를 가진 요청만 셉니다. 다른 사이트가 방문자의 브라우저로
+  // 가짜 콜백을 보내 그 방문자의 로그인 횟수를 채우지 못하게 하기 위해서입니다.
+  if (!allowMemory(ipRules('oauthcb', ip, wide, 30, 600))) return bounce('rate');
 
   if (url.searchParams.get('error')) return fail('cancelled');
   const code = url.searchParams.get('code') || '';
@@ -222,7 +226,20 @@ export async function finishLogin(env, ctx, request, url, name, ip, wide) {
   }
   if (!identity) return fail('provider');
   // 한 계정으로 로그인을 끝없이 되풀이하는 것을 막습니다(로그인할 때마다 세션 행이 생기기 때문입니다).
-  if (!allowMemory([{ key: `login:${name}:${identity.uid}`, limit: 10, window: 3600 }])) return bounce('rate');
+  // 한 로그인으로 되풀이할 수 있는 횟수: 1시간 10번(메모리), 하루 30번(DB).
+  // 로그인할 때마다 세션 행이 생기므로, 메모리 제한이 비워져도 하루 상한은 남게 합니다.
+  const identityKey = (await sha256Hex(`${name}:${identity.uid}`)).slice(0, 22);
+  const limited = async (rules, fields) => {
+    try {
+      await enforceLimits(env, ctx, rules, fields);
+      return false;
+    } catch (error) {
+      if (error instanceof HttpError && error.status === 429) return true;
+      throw error;
+    }
+  };
+  if (!allowMemory([{ key: `login:${identityKey}`, limit: 10, window: 3600 }], { byAccount: true })) return bounce('rate');
+  if (await limited([{ key: `loginid:${identityKey}`, limit: 30, window: 86400 }], { ip })) return bounce('rate');
 
   // state는 한 번만 쓸 수 있습니다. 로그인 서비스가 본인을 확인해 준 뒤에만 기록하므로,
   // 확인되지 않은 요청은 여기까지 와도 DB에 쓰지 못합니다.
@@ -236,17 +253,30 @@ export async function finishLogin(env, ctx, request, url, name, ip, wide) {
 
   // 다른 로그인 방식 연결: 시작할 때의 계정으로 지금도 로그인돼 있고, 그 로그인이 방금 한 것이어야 합니다.
   if (pending.l) {
-    if (!session || session.userId !== pending.l || now() - session.createdAt > LINK_FRESH + STATE_TTL) return fail('link', session?.userId ?? null);
-    if (existing && existing.userId !== session.userId) return fail('linked_elsewhere', session.userId);
+    if (!session) return fail('link');
+    // 로그인한 채로 실패했으면 계정 화면에서 이유를 보여 줍니다(로그인 화면은 로그인한 사람을 곧바로 계정 화면으로 넘깁니다).
+    const failLink = (reason) => {
+      logEvent(env, ctx, 'login_failed', { ip, userId: session.userId, detail: `${name}:${reason}` });
+      return redirect(env, `/account?notice=${reason}`, [clearOauth]);
+    };
+    if (session.userId !== pending.l) return failLink('link');
+    if (now() - session.createdAt > LINK_FRESH + STATE_TTL) return failLink('relogin');
+    if (session.relinkAfter > now()) return failLink('link_wait');
+    if (existing && existing.userId !== session.userId) return failLink('linked_elsewhere');
     if (!existing) {
-      if (env.SIGNUPS_ENABLED !== 'true') return fail('closed', session.userId);
+      if (env.SIGNUPS_ENABLED !== 'true') return failLink('closed');
+      // 한 계정에 같은 서비스의 로그인은 하나만 연결할 수 있습니다.
+      const same = await env.DB.prepare('SELECT 1 AS found FROM identities WHERE user_id = ?1 AND provider = ?2').bind(session.userId, name).first();
+      if (same) return failLink('link');
+      // 연결은 한 계정에 하루 3번까지(연결과 해제를 되풀이해 DB 쓰기를 늘리는 것 방지).
+      if (await limited([{ key: `link:${session.userId}`, limit: 3, window: 86400 }], { ip, userId: session.userId })) return failLink('rate');
       try {
-        // 한 계정에 같은 서비스의 로그인은 하나만 연결할 수 있습니다(DB의 유일 조건이 동시 요청도 막습니다).
+        // 동시에 두 번 들어와도 DB의 유일 조건이 하나만 남깁니다.
         await env.DB.prepare('INSERT INTO identities (id, user_id, provider, provider_uid, created_at) VALUES (?1, ?2, ?3, ?4, ?5)')
           .bind(newId(), session.userId, name, identity.uid, now())
           .run();
       } catch {
-        return fail('link', session.userId);
+        return failLink('link');
       }
       logEvent(env, ctx, 'identity_linked', { ip, userId: session.userId, detail: name });
     }
@@ -258,20 +288,15 @@ export async function finishLogin(env, ctx, request, url, name, ip, wide) {
   if (!userId) {
     if (env.SIGNUPS_ENABLED !== 'true') return fail('closed');
     // 가입 → 삭제 → 다시 가입을 되풀이해 DB 쓰기와 계정별 한도를 계속 새로 받는 것을 막습니다.
-    try {
-      await enforceLimits(
-        env,
-        ctx,
-        [
-          { key: `signup:${ip}`, limit: 20, window: 86400 },
-          { key: `signupid:${(await sha256Hex(`${name}:${identity.uid}`)).slice(0, 22)}`, limit: 3, window: 86400 },
-        ],
-        { ip },
-      );
-    } catch (error) {
-      if (error instanceof HttpError && error.status === 429) return bounce('rate');
-      throw error;
-    }
+    // 같은 로그인은 하루 3번, 같은 주소에서는 하루 20번까지 새로 가입할 수 있습니다.
+    const tooMany = await limited(
+      [
+        { key: `signupid:${identityKey}`, limit: 3, window: 86400 },
+        { key: `signup:${ip}`, limit: 20, window: 86400 },
+      ],
+      { ip },
+    );
+    if (tooMany) return bounce('rate');
     userId = newId();
     const created = now();
     try {
@@ -290,7 +315,9 @@ export async function finishLogin(env, ctx, request, url, name, ip, wide) {
 
   // 세션 고정 방지: 로그인할 때마다 이전 세션을 버리고 새로 발급합니다.
   if (session) await destroySession(env, session.token);
-  const token = await createSession(env, userId);
+  // 이 로그인 방식이 그 사이에 계정에서 해제됐다면 세션은 만들어지지 않습니다.
+  const token = await createSession(env, userId, name, identity.uid);
+  if (!token) return fail('provider');
   const next = typeof pending.x === 'string' ? safeNextPath(pending.x) : '/';
   return redirect(env, isNew && !identity.nickname ? '/account?new=1' : next, [clearOauth, sessionCookie(env, token)]);
 }

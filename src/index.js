@@ -1,9 +1,9 @@
 // wonnyoi.com Worker: /api/* 와 /admin 을 처리합니다. 나머지 정적 파일은 Cloudflare가 직접 내보냅니다.
 import { requireAdmin, resetAccessCacheForTests } from './access.js';
 import { HttpError, closed, forbidden, invalid, notFound, rateLimited, unauthorized } from './errors.js';
-import { enabledProviders, finishLogin, startLogin } from './oauth.js';
-import { allowMemory, cleanup, clearSessionCookie, csrfFor, destroyAllSessions, destroyOtherSessions, enforceLimits, getSession, logEvent, resetMemoryForTests } from './store.js';
-import { clientIp, decryptText, encryptText, errorResponse, ipHash, ipWideHash, isId, json, newId, now, readJson, readNickname, readOpenDate, readText, safeEqual, securityHeaders } from './util.js';
+import { LINK_FRESH, enabledProviders, finishLogin, startLogin } from './oauth.js';
+import { allowMemory, cleanup, clearSessionCookie, csrfFor, destroyAllSessions, enforceLimits, getSession, logEvent, resetMemoryForTests } from './store.js';
+import { clientIp, decryptText, encryptText, errorResponse, ipHash, ipWideHash, isId, isReservedName, json, newId, now, readJson, readNickname, readOpenDate, readText, safeEqual, securityHeaders, sha256Hex } from './util.js';
 
 const PAGE_SIZE = 20;
 const ADMIN_PAGE_SIZE = 50;
@@ -43,18 +43,34 @@ function assertWritesOpen(env) {
 
 // 모든 /api, /admin 요청에 거는 IP 기준 제한. 메모리에서만 세므로 DB를 쓰지 않습니다.
 // 넘으면 DB를 읽기도 전에 거부해서, 읽기 요청을 퍼붓는 것으로 DB를 지치게 하지 못하게 합니다.
-function throttle(ip, wide) {
-  const rules = [
-    { key: `api:${ip}`, limit: 150, window: 60 },
-    { key: `apih:${ip}`, limit: 1500, window: 3600 },
-  ];
+//
+// 다른 사이트가 방문자의 브라우저를 시켜 보낸 요청(이미지·프레임·fetch)은 이 횟수에 넣지 않고 바로 거부합니다.
+// 그런 요청까지 세면, 아무 페이지나 열어 둔 방문자의 한도를 그 페이지가 대신 채워 방문자를 잠글 수 있습니다.
+// 다른 사이트에서 "페이지 이동"으로 들어오는 것은 두 군데만 받습니다: 로그인 서비스가 돌려보내는 콜백과,
+// Cloudflare Access가 돌려보내는 관리자 화면. 이것도 따로 셉니다.
+function throttle(env, ctx, request, url, ip, wide) {
+  const site = request.headers.get('sec-fetch-site');
+  if (site !== null && site !== 'same-origin' && site !== 'none') {
+    const navigation = request.method === 'GET' && request.headers.get('sec-fetch-mode') === 'navigate' && request.headers.get('sec-fetch-dest') === 'document';
+    const landing = /^\/api\/auth\/(kakao|google)\/callback$/.test(url.pathname) || url.pathname === '/admin' || url.pathname.startsWith('/admin/');
+    if (!navigation || !landing) {
+      // 다른 사이트에서 온 쓰기 시도는 기록합니다(기록은 종류별 상한이 있습니다).
+      if (request.method !== 'GET' && request.method !== 'HEAD') logEvent(env, ctx, 'csrf_rejected', { ip, detail: 'cross_site' });
+      throw forbidden();
+    }
+    if (!allowMemory([{ key: `xnav:${ip}`, limit: 60, window: 60 }])) throw rateLimited();
+    return;
+  }
+  const rules = [];
+  // 넓은 대역(/48) 규칙을 먼저 봅니다. 막힌 대역은 주소를 바꿔도 새 칸을 만들지 못합니다.
   if (wide) rules.push({ key: `apiw:${wide}`, limit: 1500, window: 60 });
+  rules.push({ key: `api:${ip}`, limit: 150, window: 60 }, { key: `apih:${ip}`, limit: 1500, window: 3600 });
   if (!allowMemory(rules)) throw rateLimited();
 }
 
 // 봇 검사를 부르는 횟수 자체에 두는 제한(메모리). 봇 검사에 실패한 시도는 글 수 한도에는 들어가지 않습니다.
 function limitAttempts(env, ctx, name, session, ip) {
-  if (allowMemory([{ key: `${name}:${session.userId}`, limit: 10, window: 600 }])) return;
+  if (allowMemory([{ key: `${name}:${session.userId}`, limit: 10, window: 600 }], { byAccount: true })) return;
   logEvent(env, ctx, 'rate_limited', { ip, userId: session.userId, detail: name });
   throw rateLimited();
 }
@@ -83,8 +99,9 @@ async function verifyTurnstile(env, ctx, request, token, ip, userId) {
 
 /* ---------- 계정 ---------- */
 
+// 만든 순서대로(같은 초에 만들어졌어도 먼저 넣은 것이 앞). 첫 줄이 처음 가입한 방식입니다.
 const listIdentities = async (env, userId) =>
-  (await env.DB.prepare('SELECT id, provider, created_at AS linkedAt FROM identities WHERE user_id = ?1 ORDER BY created_at, id').bind(userId).all()).results;
+  (await env.DB.prepare('SELECT id, provider, created_at AS linkedAt FROM identities WHERE user_id = ?1 ORDER BY created_at, rowid').bind(userId).all()).results;
 
 async function getMe(env, request) {
   const session = await getSession(env, request);
@@ -132,15 +149,21 @@ async function deleteMe(env, ctx, request, ip) {
 // 연결한 로그인 방식 해제. 처음 가입한 방식은 해제할 수 없습니다.
 // (누가 내 세션을 잠깐 빌려 자기 로그인을 연결해 두었더라도, 그 사람은 내 원래 로그인을 떼어 낼 수 없고
 //  나는 그 연결을 떼어 낼 수 있게 하기 위해서입니다.)
+// 해제도 연결처럼 방금 로그인한 세션에서만 됩니다(오래전에 훔친 세션으로 남의 로그인을 떼지 못하게).
 async function unlinkIdentity(env, ctx, request, ip, provider) {
   const session = await requireUser(env, ctx, request, ip, { write: true });
+  if (now() - session.createdAt > LINK_FRESH) throw new HttpError(403, 'relogin');
   const rows = await listIdentities(env, session.userId);
   const index = rows.findIndex((row) => row.provider === provider);
   if (index < 0) throw notFound();
   if (index === 0) throw new HttpError(409, 'first_identity');
-  await env.DB.prepare('DELETE FROM identities WHERE id = ?1 AND user_id = ?2').bind(rows[index].id, session.userId).run();
-  // 그 방식으로 로그인해 둔 다른 기기를 모두 끊습니다.
-  await destroyOtherSessions(env, session.userId, session.token);
+  // 한 묶음으로 처리합니다: 방식을 떼고, 다른 기기를 모두 끊고, 하루 동안 새 연결을 막습니다.
+  // (나눠서 하면 그 틈에 끝난 로그인의 세션이 살아남을 수 있습니다.)
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM identities WHERE id = ?1 AND user_id = ?2').bind(rows[index].id, session.userId),
+    env.DB.prepare('DELETE FROM sessions WHERE user_id = ?1 AND id_hash != ?2').bind(session.userId, await sha256Hex(session.token)),
+    env.DB.prepare('UPDATE users SET relink_after = ?1 WHERE id = ?2').bind(now() + 86400, session.userId),
+  ]);
   logEvent(env, ctx, 'identity_unlinked', { ip, userId: session.userId, detail: provider });
   return json(env, { ok: true });
 }
@@ -228,7 +251,7 @@ async function updateGuestbook(env, ctx, request, ip, id) {
   const session = await requireUser(env, ctx, request, ip, { write: true });
   const body = await readJson(request);
   const text = readText(body, 'body', { min: 1, max: 300, multiline: true, maxLines: GUESTBOOK_LINES });
-  await enforceLimits(env, ctx, [{ key: `gbedit:${session.userId}`, limit: 20, window: 3600 }], { ip, userId: session.userId });
+  await enforceLimits(env, ctx, [{ key: `gbedit:${session.userId}`, limit: 10, window: 3600 }], { ip, userId: session.userId });
   const result = await env.DB.prepare('UPDATE guestbook SET body = ?1, updated_at = ?2 WHERE id = ?3 AND user_id = ?4 AND hidden_at IS NULL')
     .bind(text, now(), id, session.userId)
     .run();
@@ -443,8 +466,10 @@ async function adminGetOwner(env) {
 async function adminSetOwner(env, ctx, request, ip) {
   const session = await getSession(env, request);
   if (!session) throw new HttpError(409, 'login_first');
+  // 주인 표시를 다른 계정으로 옮기면, 전에 주인이던 계정이 주인만 쓸 수 있는 이름을 그대로 갖고 있지 않게 기본 이름으로 돌립니다.
+  const former = (await env.DB.prepare('SELECT id, nickname FROM users WHERE is_owner = 1 AND id != ?1').bind(session.userId).all()).results;
   await env.DB.batch([
-    env.DB.prepare('UPDATE users SET is_owner = 0 WHERE is_owner = 1 AND id != ?1').bind(session.userId),
+    ...former.map((row) => env.DB.prepare('UPDATE users SET is_owner = 0, nickname = ?1 WHERE id = ?2').bind(isReservedName(row.nickname) ? '방문자' : row.nickname, row.id)),
     env.DB.prepare('UPDATE users SET is_owner = 1 WHERE id = ?1').bind(session.userId),
   ]);
   logEvent(env, ctx, 'owner_set', { ip, userId: session.userId });
@@ -478,7 +503,7 @@ async function handleAdminApi(env, ctx, request, ip, method, parts, url) {
 /* ---------- 라우터 ---------- */
 
 // 요청을 받을 수 있는 상태인지 확인하고, 접속 주소의 해시를 돌려줍니다.
-async function admit(request, env, url) {
+async function admit(request, env, ctx, url) {
   // 비밀값이 없으면 약한 값으로 동작하지 않고 멈춥니다.
   if (typeof env.SESSION_SECRET !== 'string' || env.SESSION_SECRET.length < 32) throw closed();
   // 정해 둔 주소로 온 요청만 처리합니다(workers.dev 같은 다른 주소로는 API를 쓸 수 없음).
@@ -490,14 +515,14 @@ async function admit(request, env, url) {
   }
   const ip = await ipHash(env, request);
   const wide = await ipWideHash(env, request);
-  throttle(ip, wide);
+  throttle(env, ctx, request, url, ip, wide);
   return { ip, wide };
 }
 
 async function handleApi(request, env, ctx, url) {
   const method = request.method;
   if (!['GET', 'POST', 'PATCH', 'DELETE'].includes(method)) throw new HttpError(405, 'method');
-  const { ip, wide } = await admit(request, env, url);
+  const { ip, wide } = await admit(request, env, ctx, url);
   if (method !== 'GET') assertSameOrigin(env, ctx, request, ip);
 
   const parts = url.pathname.slice('/api/'.length).split('/');
@@ -553,7 +578,7 @@ async function handleApi(request, env, ctx, url) {
 // 관리자 화면 파일. Access를 통과한 토큰이 있을 때만 내보냅니다.
 async function handleAdminPage(request, env, ctx, url) {
   if (request.method !== 'GET' && request.method !== 'HEAD') throw new HttpError(405, 'method');
-  const { ip } = await admit(request, env, url);
+  const { ip } = await admit(request, env, ctx, url);
   await adminGuard(env, ctx, request, ip, false);
   const response = await env.ASSETS.fetch(request);
   const headers = new Headers(response.headers);

@@ -695,8 +695,28 @@ async function localChecks() {
   const badNicks = ['a#b', `a${cp(0xff03)}b`, '관리자', 'ADMIN', '신 원영', 'won.nyoi', cp(0x2800), cp(0xfffc), cp(0xffff), cp(0x378), `x${cp(0xe0020).repeat(5)}`];
   const badNickResults = [];
   for (const nickname of badNicks) badNickResults.push((await write(hashNick.jar, 'PATCH', '/api/me', { nickname })).status);
+  // 2차 재공격에서 통과했던 것: 보이지 않는 글자를 끼운 주인 이름, 닮은 글자, 앞뒤에 글자를 붙인 이름, '#' 닮은 기호, 짝 없는 대리 문자
+  const sneakyNicks = [
+    `원${cp(0x200d)}영`,
+    `원영${cp(0xfe0f)}`,
+    `원${cp(0x34f)}영`,
+    `${cp(0x430)}dmin`,
+    cp(0xff41, 0xff44, 0xff4d, 0xff49, 0xff4e),
+    '신원영님',
+    '사이트 관리자',
+    '주인',
+    `me ${cp(0x266f)}a1b2c3`,
+    `r${String.fromCharCode(0xd800)}x`,
+    `x${cp(0xe0080)}`,
+  ];
+  const sneakyNickResults = [];
+  for (const nickname of sneakyNicks) sneakyNickResults.push((await write(hashNick.jar, 'PATCH', '/api/me', { nickname })).status);
   const okNick = await write(hashNick.jar, 'PATCH', '/api/me', { nickname: '원영이 친구' });
+  const okNick2 = await write(hashNick.jar, 'PATCH', '/api/me', { nickname: 'badminton 좋아' });
   check('V5 닉네임에 #, 주인·관리자 이름, 빈칸으로 보이는 글자 불가', badNickResults.every((s) => s === 400) && okNick.status === 200, `${badNickResults.join(',')} / ${okNick.status}`);
+  check('V8 보이지 않는 글자·닮은 글자·덧붙인 글자로 주인·관리자 이름 흉내 불가 (평범한 이름은 통과)', sneakyNickResults.every((s) => s === 400) && okNick2.status === 200, `${sneakyNickResults.join(',')} / ${okNick2.status}`);
+  const loneBody = await write(jar, 'PATCH', `/api/guestbook/${post2.data.data.id}`, { body: `글${String.fromCharCode(0xd800).repeat(5)}` });
+  check('V9 짝 없는 대리 문자가 든 글 거부 (저장하면 깨진 글자로 3배 늘어남)', loneBody.status === 400, loneBody.status);
   const stacked = [`a${(cp(0x301, 0x301) + cp(0xe0020)).repeat(20)}`, `a${(cp(0x301, 0x301) + cp(0x200d)).repeat(20)}`, `${cp(0xf40)}${(cp(0xf90, 0xf90) + cp(0x200d)).repeat(10)}`];
   const stackedResults = [];
   for (const body of stacked) stackedResults.push((await write(jar, 'PATCH', `/api/guestbook/${post2.data.data.id}`, { body })).status);
@@ -726,9 +746,12 @@ async function localChecks() {
   const meB = (await call('GET', '/api/me', { jar: b.jar })).data.data.user;
   check('K1 로그인한 상태에서 다른 로그인 방식 연결', link.callback.location === '/account' && meB.providers.join() === 'google,kakao', `${link.callback.location} ${meB.providers}`);
   const steal = await login('kakao', kakaoA, { jar: b.jar, query: '?link=1' });
-  check('K2 남의 계정에 연결된 로그인 방식은 가져올 수 없음', steal.callback.location === '/login?error=linked_elsewhere', steal.callback.location);
+  check('K2 남의 계정에 연결된 로그인 방식은 가져올 수 없음 (이유는 계정 화면에 표시)', steal.callback.location === '/account?notice=linked_elsewhere', steal.callback.location);
   const second = await login('kakao', { id: 2500000 + (RUN % 1000000), nickname: '둘째 카카오' }, { jar: b.jar, query: '?link=1' });
-  check('K4 같은 서비스의 로그인을 하나 더 연결할 수 없음', second.callback.location === '/login?error=link', second.callback.location);
+  check('K4 같은 서비스의 로그인을 하나 더 연결할 수 없음', second.callback.location === '/account?notice=link', second.callback.location);
+  const usersBeforeLoose = scalar('SELECT count(*) AS n FROM users');
+  const looseLink = await call('GET', '/api/auth/kakao/start?link=1', { jar: new Jar() });
+  check('K11 로그인하지 않은 채 연결 주소를 열면 새 계정을 만들지 않고 로그인 화면으로', looseLink.status === 302 && looseLink.location === '/login?next=/account' && scalar('SELECT count(*) AS n FROM users') === usersBeforeLoose, looseLink.location);
   const viaKakao = await login('kakao', kakaoB);
   check('K3 연결한 방식으로 로그인하면 같은 계정', (await call('GET', '/api/me', { jar: viaKakao.jar })).data.data.user.providers.length === 2);
 
@@ -752,7 +775,15 @@ async function localChecks() {
   const intruder = await login('kakao', cKakao);
   const dropFirst = await write(intruder.jar, 'DELETE', '/api/me/identities/google');
   const dropNoToken = await call('DELETE', '/api/me/identities/kakao', { jar: c.jar });
+  // 해제도 방금 로그인한 세션에서만 됩니다(오래전에 훔친 세션으로 남의 로그인을 떼지 못하게).
+  sql('UPDATE sessions SET created_at = created_at - 3600');
+  const dropStale = await write(c.jar, 'DELETE', '/api/me/identities/kakao');
+  sql('UPDATE sessions SET created_at = created_at + 3600');
+  check('K12 로그인한 지 오래된 세션으로는 로그인 방식을 해제할 수 없음', dropStale.status === 403 && dropStale.data.error === 'relogin', `${dropStale.status} ${dropStale.data?.error}`);
   const dropLinked = await write(c.jar, 'DELETE', '/api/me/identities/kakao');
+  // 떼고 바로 다른 것을 붙이는 바꿔치기: 해제 뒤 하루 동안은 새로 연결할 수 없습니다.
+  const swapTry = await call('GET', '/api/auth/kakao/start?link=1', { jar: c.jar });
+  check('K13 해제한 뒤 하루 동안은 새 로그인 방식을 연결할 수 없음', swapTry.status === 302 && swapTry.location === '/account?notice=link_wait', swapTry.location);
   const dropAgain = await write(c.jar, 'DELETE', '/api/me/identities/kakao');
   const intruderAfter = (await call('GET', '/api/me', { jar: intruder.jar })).data.data.user;
   const cAfter = (await call('GET', '/api/me', { jar: c.jar })).data.data.user;
@@ -782,6 +813,41 @@ async function localChecks() {
     ownerNoLogin.status === 409 && ownerByUser.status === 403 && reservedBefore.status === 400 && ownerSet.status === 200 && reservedAfter.status === 200 && ownerItems.find((item) => item.id === cPost.data?.data?.id)?.owner === true && ownerItems.filter((item) => item.owner).length === 1,
     `${ownerNoLogin.status}/${ownerByUser.status}/${reservedBefore.status}/${ownerSet.status}/${reservedAfter.status}`,
   );
+
+  // 주인 표시를 다른 계정으로 옮기면, 전 주인 계정은 주인 이름을 계속 쓰지 못함
+  const ownerMoved = await call('POST', '/api/admin/owner', { jar: hashNick.jar, headers: ownerHeaders, json: {} });
+  const formerOwner = (await call('GET', '/api/me', { jar: c.jar })).data.data.user;
+  const movedItems = (await call('GET', '/api/guestbook')).data.data.items;
+  check('M19 주인 표시를 옮기면 전 주인 계정의 주인 이름이 기본 이름으로 돌아가고 배지도 사라짐', ownerMoved.status === 200 && formerOwner.nickname === '방문자' && movedItems.find((item) => item.id === cPost.data?.data?.id)?.owner === false, `${ownerMoved.status} ${formerOwner.nickname}`);
+
+  // ----- 2차 재공격: 다른 사이트가 방문자의 브라우저로 요청을 보내 그 방문자의 IP 한도를 채우기 -----
+  const victimIp = '203.0.113.90';
+  const asCrossImage = { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'no-cors', 'sec-fetch-dest': 'image' };
+  const poison = await inBatches(200, () => call('GET', '/api/config', { ip: victimIp, headers: asCrossImage }));
+  const poisonBack = await inBatches(40, () => call('GET', `/api/auth/kakao/callback?code=x&state=${'A'.repeat(43)}`, { ip: victimIp, headers: asCrossImage }));
+  const victimRead = await call('GET', '/api/guestbook', { ip: victimIp });
+  mock.nextUser.kakao = { id: 4700000 + (RUN % 1000000), nickname: '피해자' };
+  const victimStart = await call('GET', '/api/auth/kakao/start', { ip: victimIp, jar: new Jar() });
+  check(
+    'X7 다른 사이트가 방문자 브라우저로 보낸 요청 240개는 모두 거부되고, 그 방문자의 한도를 깎지 않음',
+    poison.every((r) => r.status === 403) && poisonBack.every((r) => r.status === 403) && victimRead.status === 200 && victimStart.status === 302 && (victimStart.location || '').startsWith(MOCK),
+    `${poison[0].status}/${poisonBack[0].status}/${victimRead.status}/${victimStart.location?.slice(0, 30)}`,
+  );
+  const asCrossNav = { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' };
+  // Node의 fetch는 sec-fetch-mode를 자기 값으로 덮어쓰므로, 이 두 요청은 헤더를 그대로 보내는 방식으로 보냅니다.
+  const rawGet = (path, headers) =>
+    new Promise((resolve, reject) => {
+      const request = http.request(BASE + path, { method: 'GET', headers: { ...headers, 'cf-connecting-ip': victimIp } }, (response) => {
+        response.resume();
+        response.on('end', () => resolve({ status: response.statusCode, location: response.headers.location ?? null }));
+      });
+      request.on('error', reject);
+      request.end();
+    });
+  const navApi = await rawGet('/api/guestbook', asCrossNav);
+  const navBack = await rawGet(`/api/auth/kakao/callback?code=x&state=${'A'.repeat(43)}`, asCrossNav);
+  const sameSiteFetch = await call('GET', '/api/me', { ip: victimIp, headers: { 'sec-fetch-site': 'same-site', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty' } });
+  check('X8 다른 사이트에서 페이지 이동으로 들어오는 것은 로그인 콜백만 받음 (API 주소·같은 도메인의 다른 주소는 거부)', navApi.status === 403 && navBack.status === 302 && navBack.location === '/login?error=state' && sameSiteFetch.status === 403, `${navApi.status}/${navBack.status} ${navBack.location}/${sameSiteFetch.status}`);
 
   // 관리자 목록: 500개를 넘어도 끝까지 이어 볼 수 있음
   sql("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 520) INSERT INTO guestbook (id, user_id, body, created_at) SELECT printf('PAGE%018d', i), (SELECT id FROM users LIMIT 1), 'page ' || i, 1700000000 + i FROM n");

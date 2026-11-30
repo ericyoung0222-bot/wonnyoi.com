@@ -10,30 +10,36 @@ const SESSIONS_PER_USER = 5;
 /* ---------- 세션 ---------- */
 
 // 쿠키에는 256비트 난수를 주고, DB에는 그 해시만 저장합니다(DB가 유출돼도 세션을 훔칠 수 없음).
-export async function createSession(env, userId) {
+// 세션은 그 로그인 방식이 이 계정에 아직 연결돼 있을 때만 만들어집니다(같은 문장 안에서 확인).
+// 로그인이 끝나는 순간에 계정 주인이 그 방식을 해제했다면 세션이 생기지 않고 null을 돌려줍니다.
+export async function createSession(env, userId, provider, providerUid) {
   const token = randomToken(32);
   const hash = await sha256Hex(token);
   const created = now();
-  await env.DB.batch([
-    env.DB.prepare('INSERT INTO sessions (id_hash, user_id, created_at, expires_at) VALUES (?1, ?2, ?3, ?4)').bind(hash, userId, created, created + SESSION_TTL),
+  const [inserted] = await env.DB.batch([
+    env.DB.prepare(
+      'INSERT INTO sessions (id_hash, user_id, created_at, expires_at) SELECT ?1, ?2, ?3, ?4 ' +
+        'WHERE EXISTS (SELECT 1 FROM identities WHERE user_id = ?2 AND provider = ?5 AND provider_uid = ?6)',
+    ).bind(hash, userId, created, created + SESSION_TTL, provider, providerUid),
     env.DB.prepare(
       'DELETE FROM sessions WHERE user_id = ?1 AND id_hash != ?2 AND id_hash NOT IN ' +
         '(SELECT id_hash FROM sessions WHERE user_id = ?1 AND id_hash != ?2 ORDER BY created_at DESC LIMIT ?3)',
     ).bind(userId, hash, SESSIONS_PER_USER - 1),
   ]);
-  return token;
+  return Number(inserted?.meta?.changes ?? 0) === 1 ? token : null;
 }
 
 export async function getSession(env, request) {
   const token = readCookie(request, cookieConfig(env).sid);
   if (!token || !/^[A-Za-z0-9_-]{43}$/.test(token)) return null;
   const row = await env.DB.prepare(
-    'SELECT s.user_id AS userId, s.created_at AS createdAt, u.nickname AS nickname, u.is_owner AS isOwner ' +
+    'SELECT s.user_id AS userId, s.created_at AS createdAt, u.nickname AS nickname, u.is_owner AS isOwner, u.relink_after AS relinkAfter ' +
       'FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id_hash = ?1 AND s.expires_at > ?2',
   )
     .bind(await sha256Hex(token), now())
     .first();
-  return row ? { token, userId: row.userId, nickname: row.nickname, createdAt: Number(row.createdAt), isOwner: row.isOwner === 1 } : null;
+  if (!row) return null;
+  return { token, userId: row.userId, nickname: row.nickname, createdAt: Number(row.createdAt), isOwner: row.isOwner === 1, relinkAfter: Number(row.relinkAfter) };
 }
 
 export async function destroySession(env, token) {
@@ -43,11 +49,6 @@ export async function destroySession(env, token) {
 // 로그아웃하면 이 사용자의 모든 기기 세션을 함께 끊습니다.
 export async function destroyAllSessions(env, userId) {
   await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?1').bind(userId).run();
-}
-
-// 지금 쓰는 세션만 남기고 나머지 기기의 세션을 끊습니다.
-export async function destroyOtherSessions(env, userId, token) {
-  await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?1 AND id_hash != ?2').bind(userId, await sha256Hex(token)).run();
 }
 
 // CSRF 토큰은 세션 값에서 서버 비밀값으로 계산합니다. 따로 저장하지 않습니다.
@@ -60,20 +61,32 @@ export const clearSessionCookie = (env) => buildCookie(env, cookieConfig(env).si
 
 // Worker 인스턴스의 메모리에 두는 횟수표. 키마다 시간 칸 하나를 기억합니다.
 // 인스턴스가 바뀌면 비워지므로 "대략 맞는" 제한이고, 정확한 제한은 DB(rate_limits)가 맡습니다.
-const counters = new Map();
+// 횟수표는 둘로 나눕니다. 접속 주소로 만든 키(누구나 주소를 바꿔 가며 수없이 만들 수 있음)와
+// 계정·로그인으로 만든 키(로그인했거나 로그인 서비스가 확인해 준 요청만 만들 수 있음)를 섞어 두면,
+// 주소를 바꿔 가며 표를 가득 채워 계정 쪽 제한까지 지워 버릴 수 있기 때문입니다.
+const addressCounters = new Map();
+const accountCounters = new Map();
 const MAX_COUNTERS = 20000;
 
-function counterFor(name, windowSeconds) {
+function counterFor(table, name, windowSeconds) {
   const current = now();
   const start = Math.floor(current / windowSeconds) * windowSeconds;
-  let entry = counters.get(name);
+  let entry = table.get(name);
   if (!entry || entry.start !== start) {
-    if (!entry && counters.size >= MAX_COUNTERS) {
-      for (const [key, value] of counters) if (value.start + value.window <= current) counters.delete(key);
-      if (counters.size >= MAX_COUNTERS) counters.clear();
+    if (!entry && table.size >= MAX_COUNTERS) {
+      for (const [key, value] of table) if (value.start + value.window <= current) table.delete(key);
+      // 그래도 가득 차 있으면 전부 비우지 않고, 가장 먼저 만들어진 4분의 1만 버립니다.
+      if (table.size >= MAX_COUNTERS) {
+        let drop = MAX_COUNTERS / 4;
+        for (const key of table.keys()) {
+          table.delete(key);
+          drop -= 1;
+          if (drop <= 0) break;
+        }
+      }
     }
     entry = { start, window: windowSeconds, n: 0, blockedUntil: 0 };
-    counters.set(name, entry);
+    table.set(name, entry);
   }
   return entry;
 }
@@ -81,12 +94,17 @@ function counterFor(name, windowSeconds) {
 // 메모리에서만 세는 제한. DB를 전혀 건드리지 않으므로 로그인하지 않은 요청에 씁니다.
 // (로그인하지 않은 요청이 DB에 쓰게 두면, 요청을 퍼부어 D1 무료 요금제의 하루 쓰기 한도를 소진시킬 수 있습니다.)
 // 시도한 횟수를 모두 셉니다. 하나라도 넘으면 false.
-export function allowMemory(rules) {
+// byAccount: 키가 계정·로그인 기준이면 true(계정 쪽 표에 둡니다).
+export function allowMemory(rules, { byAccount = false } = {}) {
+  const table = byAccount ? accountCounters : addressCounters;
+  const current = now();
+  // 먼저 이미 넘은 규칙이 있는지 봅니다. 넘었으면 새 칸을 만들지 않고 거부합니다
+  // (막힌 대역이 주소를 바꿔 가며 칸만 늘리는 것을 막습니다).
   for (const rule of rules) {
-    const entry = counterFor(`m:${rule.key}:${rule.window}`, rule.window);
-    entry.n += 1;
-    if (entry.n > rule.limit) return false;
+    const entry = table.get(`m:${rule.key}:${rule.window}`);
+    if (entry && entry.start === Math.floor(current / rule.window) * rule.window && entry.n >= rule.limit) return false;
   }
+  for (const rule of rules) counterFor(table, `m:${rule.key}:${rule.window}`, rule.window).n += 1;
   return true;
 }
 
@@ -98,7 +116,7 @@ export async function enforceLimits(env, ctx, rules, eventFields = {}) {
   const current = now();
   const items = rules.map((rule) => {
     const name = `${rule.key}:${rule.window}`;
-    return { rule, name, entry: counterFor(name, rule.window), carried: 0 };
+    return { rule, name, entry: counterFor(accountCounters, name, rule.window), carried: 0 };
   });
 
   let allowed = true;
@@ -151,10 +169,12 @@ export async function enforceLimits(env, ctx, rules, eventFields = {}) {
       for (const item of taken) item.entry.n -= 1;
       throw error;
     }
-    if (!allowed) for (const item of taken) item.entry.n -= 1;
   }
 
   if (!allowed) {
+    // 거부되면 잡아 둔 자리를 모두 돌려놓습니다(메모리에서 거부된 경우도 포함).
+    // 돌려놓지 않으면, 뒤 규칙에 걸려 거부된 시도가 앞 규칙(예: 같은 주소의 가입 수)을 계속 깎습니다.
+    for (const item of taken) item.entry.n -= 1;
     logEvent(env, ctx, 'rate_limited', { ...eventFields, detail: rules[0]?.key.split(':')[0] });
     throw rateLimited();
   }
@@ -217,7 +237,8 @@ export function logEvent(env, ctx, type, fields = {}) {
 
 // 로컬 테스트 전용: 메모리에 기억한 횟수표와 기록 횟수를 비웁니다.
 export function resetMemoryForTests() {
-  counters.clear();
+  addressCounters.clear();
+  accountCounters.clear();
   minuteCounts.clear();
   dayCounts.clear();
 }

@@ -131,9 +131,13 @@ export async function readJson(request, maxBytes = MAX_BODY_BYTES) {
 const FORBIDDEN_RANGES = [
   [0x00, 0x08], [0x0b, 0x0c], [0x0e, 0x1f], [0x7f, 0x9f], [0xad, 0xad], [0x61c, 0x61c],
   [0x115f, 0x1160], [0x17b4, 0x17b5], [0x180e, 0x180e], [0x200b, 0x200c], [0x200e, 0x200f],
-  [0x202a, 0x202e], [0x2060, 0x206f], [0x2800, 0x2800], [0x3164, 0x3164], [0xfdd0, 0xfdef],
-  [0xfeff, 0xfeff], [0xffa0, 0xffa0], [0xfff9, 0xfffc], [0xfffe, 0xffff], [0x1d159, 0x1d159],
-  [0xe0000, 0xe007f],
+  [0x202a, 0x202e], [0x2060, 0x206f], [0x2800, 0x2800], [0x3164, 0x3164],
+  // 짝이 없는 대리 문자(surrogate): 저장하면 깨진 글자 3개로 늘어나 글자 수 제한이 어긋납니다.
+  [0xd800, 0xdfff],
+  [0xfdd0, 0xfdef], [0xfeff, 0xfeff], [0xffa0, 0xffa0], [0xfff0, 0xfffc], [0xfffe, 0xffff],
+  [0x1d159, 0x1d159],
+  // 태그 문자와 그 뒤의 "보이지 않는" 영역 전체(아직 배정되지 않은 번호 포함).
+  [0xe0000, 0xe0fff],
 ];
 
 export function hasForbiddenChar(text) {
@@ -178,17 +182,31 @@ export function readText(source, field, { min = 1, max, multiline = false, maxLi
 
 /* ---------- 닉네임 ---------- */
 
-// '#'(전각·작은 모양 포함)은 닉네임에 쓸 수 없습니다. 이름 옆에 붙는 계정 표식(#abc123)을 흉내 내지 못하게 합니다.
-const NICKNAME_DENY = new RegExp(`[#${String.fromCodePoint(0xff03, 0xfe5f)}]`, 'u');
+// '#'과 그렇게 보이는 글자(전각·작은 모양, 음악의 올림표 등)는 닉네임에 쓸 수 없습니다.
+// 이름 옆에 붙는 계정 표식(#abc123)을 흉내 내지 못하게 합니다.
+const NICKNAME_DENY = new RegExp(`[#${String.fromCodePoint(0xff03, 0xfe5f, 0x266f, 0x2317, 0x22d5, 0x2d4c, 0x29e3, 0xa59b)}]`, 'u');
 // 사이트 주인이나 관리자로 보이는 이름. 주인으로 표시된 계정만 쓸 수 있습니다.
-const RESERVED_NAMES = new Set(['신원영', '원영', 'wonyoung', 'shinwonyoung', 'wonnyoi', '관리자', '운영자', 'admin', 'administrator']);
+const RESERVED_NAMES = new Set(['신원영', '원영', 'wonyoung', 'shinwonyoung', 'wonnyoi', '주인', '사이트주인', '관리자', '운영자', 'admin', 'administrator']);
+// 앞이나 뒤에 다른 글자를 붙여도 막는 이름(예: '신원영님', '사이트 관리자').
+const RESERVED_PARTS = ['신원영', 'wonnyoi', '관리자', '운영자', 'admin'];
+// 라틴 글자에 닮은 키릴·그리스 글자를 섞어 같은 이름처럼 보이게 하는 것.
+const LATIN = /\p{Script=Latin}/u;
+const LOOKALIKE_SCRIPTS = /[\p{Script=Cyrillic}\p{Script=Greek}]/u;
 
-export const isReservedName = (text) => RESERVED_NAMES.has(text.toLowerCase().replace(/[\s._-]+/g, ''));
+// 비교용 뼈대: 전각·장식 글자를 보통 글자로 바꾸고, 문자와 숫자만 남깁니다.
+// 보이지 않는 글자·공백·기호·결합 문자를 끼워 넣어도 같은 이름으로 봅니다.
+const skeleton = (text) => text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+
+export function isReservedName(text) {
+  const bare = skeleton(text);
+  return RESERVED_NAMES.has(bare) || RESERVED_PARTS.some((part) => bare.startsWith(part) || bare.endsWith(part));
+}
 
 export function isValidNickname(text, { owner = false } = {}) {
   const length = [...text].length;
   if (length < 1 || length > 20) return false;
   if (!isCleanText(text) || NICKNAME_DENY.test(text)) return false;
+  if (LATIN.test(text) && LOOKALIKE_SCRIPTS.test(text)) return false;
   return owner || !isReservedName(text);
 }
 
