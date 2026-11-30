@@ -8,6 +8,12 @@ const KEY_TTL = 3600;
 let cached = { url: '', at: 0, keys: [] };
 let lastForcedRefresh = 0;
 
+// 로컬 테스트 전용: 기억해 둔 공개키를 비웁니다.
+export function resetAccessCacheForTests() {
+  cached = { url: '', at: 0, keys: [] };
+  lastForcedRefresh = 0;
+}
+
 function certsUrl(env) {
   const dev = !String(env.APP_ORIGIN).startsWith('https://');
   // 주소 바꿔치기는 로컬 개발에서만 허용합니다.

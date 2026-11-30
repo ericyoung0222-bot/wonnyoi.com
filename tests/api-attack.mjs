@@ -637,7 +637,7 @@ function sourceChecks() {
 
 /* ---------- 실행 ---------- */
 
-export { BASE, MOCK, Jar, adminClaims, call, mintJwt, mock, resetLimits, sql, startMock };
+export { BASE, MOCK, Jar, adminClaims, call, csrfOf, login, mintJwt, mock, resetLimits, sql, startMock, write };
 
 // 다른 테스트가 모의 서버만 빌려 쓸 때는 아래 실행 부분을 건너뜁니다.
 const isMain = (process.argv[1] || '').replace(/\\/g, '/').endsWith('tests/api-attack.mjs');

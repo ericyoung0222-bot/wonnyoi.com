@@ -1,5 +1,5 @@
 // wonnyoi.com Worker: /api/* 와 /admin 을 처리합니다. 나머지 정적 파일은 Cloudflare가 직접 내보냅니다.
-import { requireAdmin } from './access.js';
+import { requireAdmin, resetAccessCacheForTests } from './access.js';
 import { HttpError, closed, forbidden, invalid, notFound, unauthorized } from './errors.js';
 import { enabledProviders, finishLogin, startLogin } from './oauth.js';
 import { cleanup, clearSessionCookie, csrfFor, destroyAllSessions, enforceLimits, getSession, logEvent, resetMemoryForTests } from './store.js';
@@ -371,7 +371,10 @@ async function handleApi(request, env, ctx, url) {
   // 정해 둔 주소로 온 요청만 처리합니다(workers.dev 같은 다른 주소로는 API를 쓸 수 없음).
   if (url.origin !== env.APP_ORIGIN) throw notFound();
   const dev = !String(env.APP_ORIGIN).startsWith('https://');
-  if (dev && request.headers.get('x-test-reset') === '1') resetMemoryForTests();
+  if (dev && request.headers.get('x-test-reset') === '1') {
+    resetMemoryForTests();
+    resetAccessCacheForTests();
+  }
   const ip = await ipHash(env, request);
   if (method !== 'GET') assertSameOrigin(env, ctx, request, ip);
 
