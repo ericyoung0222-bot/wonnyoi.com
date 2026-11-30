@@ -51,6 +51,16 @@ export async function destroyAllSessions(env, userId) {
   await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?1').bind(userId).run();
 }
 
+// 계정 하나를 통째로 지우는 문장 묶음(편지·글·세션·로그인 방식·계정). batch로 한 번에 실행합니다.
+// 본인이 계정 화면에서 지울 때와, 카카오가 "연결을 끊었다"고 알려 올 때 함께 씁니다.
+export const accountDeletion = (env, userId) => [
+  env.DB.prepare('DELETE FROM letters WHERE user_id = ?1').bind(userId),
+  env.DB.prepare('DELETE FROM guestbook WHERE user_id = ?1').bind(userId),
+  env.DB.prepare('DELETE FROM sessions WHERE user_id = ?1').bind(userId),
+  env.DB.prepare('DELETE FROM identities WHERE user_id = ?1').bind(userId),
+  env.DB.prepare('DELETE FROM users WHERE id = ?1').bind(userId),
+];
+
 // CSRF 토큰은 세션 값에서 서버 비밀값으로 계산합니다. 따로 저장하지 않습니다.
 export const csrfFor = (env, token) => hmac(String(env.SESSION_SECRET), `csrf:${token}`);
 

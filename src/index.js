@@ -2,7 +2,8 @@
 import { requireAdmin, resetAccessCacheForTests } from './access.js';
 import { HttpError, closed, forbidden, invalid, notFound, rateLimited, unauthorized } from './errors.js';
 import { LINK_FRESH, enabledProviders, finishLogin, startLogin } from './oauth.js';
-import { allowMemory, cleanup, clearSessionCookie, csrfFor, destroyAllSessions, enforceLimits, getSession, logEvent, resetMemoryForTests } from './store.js';
+import { accountDeletion, allowMemory, cleanup, clearSessionCookie, csrfFor, destroyAllSessions, enforceLimits, getSession, logEvent, resetMemoryForTests } from './store.js';
+import { kakaoWebhook, resetWebhookKeysForTests } from './webhook.js';
 import { clientIp, decryptText, encryptText, errorResponse, ipHash, ipWideHash, isId, isReservedName, json, newId, now, readJson, readNickname, readOpenDate, readText, safeEqual, securityHeaders, sha256Hex } from './util.js';
 
 const PAGE_SIZE = 20;
@@ -137,14 +138,7 @@ async function patchMe(env, ctx, request, ip) {
 async function deleteMe(env, ctx, request, ip) {
   const session = await requireUser(env, ctx, request, ip, { write: true });
   if (now() - session.createdAt > LINK_FRESH) throw new HttpError(403, 'relogin');
-  const id = session.userId;
-  await env.DB.batch([
-    env.DB.prepare('DELETE FROM letters WHERE user_id = ?1').bind(id),
-    env.DB.prepare('DELETE FROM guestbook WHERE user_id = ?1').bind(id),
-    env.DB.prepare('DELETE FROM sessions WHERE user_id = ?1').bind(id),
-    env.DB.prepare('DELETE FROM identities WHERE user_id = ?1').bind(id),
-    env.DB.prepare('DELETE FROM users WHERE id = ?1').bind(id),
-  ]);
+  await env.DB.batch(accountDeletion(env, session.userId));
   logEvent(env, ctx, 'account_deleted', { ip });
   return json(env, { ok: true }, 200, [['Set-Cookie', clearSessionCookie(env)]]);
 }
@@ -515,6 +509,7 @@ async function admit(request, env, ctx, url) {
   if (dev && request.headers.get('x-test-reset') === '1') {
     resetMemoryForTests();
     resetAccessCacheForTests();
+    resetWebhookKeysForTests();
   }
   const ip = await ipHash(env, request);
   const wide = await ipWideHash(env, request);
@@ -526,6 +521,8 @@ async function handleApi(request, env, ctx, url) {
   const method = request.method;
   if (!['GET', 'POST', 'PATCH', 'DELETE'].includes(method)) throw new HttpError(405, 'method');
   const { ip, wide } = await admit(request, env, ctx, url);
+  // 카카오 서버가 보내는 알림. 브라우저가 보낸 요청이 아니므로 아래의 "같은 사이트" 확인 대신 카카오의 서명을 확인합니다.
+  if (method === 'POST' && url.pathname === '/api/webhooks/kakao') return kakaoWebhook(env, ctx, request, ip, wide);
   if (method !== 'GET') assertSameOrigin(env, ctx, request, ip);
 
   const parts = url.pathname.slice('/api/'.length).split('/');

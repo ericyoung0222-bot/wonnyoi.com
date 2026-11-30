@@ -84,10 +84,8 @@ export async function decryptText(env, ivText, dataText, aad) {
 
 export const MAX_BODY_BYTES = 16 * 1024;
 
-// JSON 객체만 받습니다. 크기는 헤더와 실제 읽은 양 둘 다로 제한합니다.
-export async function readJson(request, maxBytes = MAX_BODY_BYTES) {
-  const type = request.headers.get('content-type') || '';
-  if (!/^application\/json\s*(;|$)/i.test(type)) throw unsupported();
+// 본문을 정해 둔 크기까지만 읽습니다. 크기는 헤더와 실제 읽은 양 둘 다로 제한합니다.
+export async function readBytes(request, maxBytes) {
   const declared = Number(request.headers.get('content-length') || 0);
   if (!Number.isFinite(declared) || declared > maxBytes) throw tooLarge();
   if (!request.body) throw invalid();
@@ -111,6 +109,14 @@ export async function readJson(request, maxBytes = MAX_BODY_BYTES) {
     bytes.set(chunk, offset);
     offset += chunk.byteLength;
   }
+  return bytes;
+}
+
+// JSON 객체만 받습니다.
+export async function readJson(request, maxBytes = MAX_BODY_BYTES) {
+  const type = request.headers.get('content-type') || '';
+  if (!/^application\/json\s*(;|$)/i.test(type)) throw unsupported();
+  const bytes = await readBytes(request, maxBytes);
 
   let parsed;
   try {
