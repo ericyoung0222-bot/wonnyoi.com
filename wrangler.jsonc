@@ -38,7 +38,7 @@
     "LOGINS_ENABLED": "true",
     "GOOGLE_SCOPE": "openid",
     "KAKAO_CLIENT_ID": "ed93ab2a7875eb2b7fa50a78aa410f5b",
-    "GOOGLE_CLIENT_ID": "",
+    "GOOGLE_CLIENT_ID": "271783105010-c69h82j7vcpnv2s94fs3c9k4mp1lsu8u.apps.googleusercontent.com",
     "TURNSTILE_SITE_KEY": "",
     "ACCESS_TEAM_DOMAIN": "",
     "ACCESS_AUD": "",
