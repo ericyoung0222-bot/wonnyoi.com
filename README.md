@@ -58,6 +58,8 @@ npm run dev
 5. **[카카오 로그인] > [사용 설정]**: 상태를 **ON**
 6. **[카카오 로그인] > [동의항목] > [개인정보]**: **닉네임**만 **필수 동의**로. 이메일·프로필 사진은 설정하지 않습니다
 7. (주소 전환 뒤) **[앱] > [웹훅] > [계정 상태 변경 웹훅] > 웹훅 등록**: 웹훅 URL에 `https://wonnyoi.com/api/webhooks/kakao`, 변경 이벤트는 **User Unlinked**. 등록한 뒤 **[도구] > [웹훅 테스트]**로 한 번 보내 보고, Workers 로그(`security_event`)에 `webhook_rejected`가 남지 않는지 확인합니다(남았다면 `detail`에 이유가 있습니다). 어드민 키를 쓰는 예전 "연결 해제 웹훅"은 등록하지 않습니다
+   - 웹훅 테스트는 앱에 연결된 카카오계정으로만 보낼 수 있습니다. 먼저 `https://wonnyoi.com/login`에서 그 카카오계정으로 한 번 로그인합니다
+   - User Unlinked 테스트는 진짜 알림과 똑같이 처리됩니다. 그 카카오계정으로 만든 사이트 계정(글·편지 포함)이 실제로 지워지므로, 글을 쓰거나 주인 계정으로 표시하기 **전에** 보내고, 끝난 뒤 다시 로그인합니다
 
 ### 2. 구글 로그인 앱
 
@@ -105,6 +107,8 @@ node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
 
 ### 5. 배포와 주소 전환
 
+> 이 전환은 2026-12-12에 끝났습니다. 지금 `wonnyoi.com`은 이 Worker가 내보내고, 고칠 때는 `main`에서 고쳐 `npm run deploy`로 올립니다. 이 저장소의 GitHub Pages는 꺼져 있고, 다시 켜면 안 됩니다(아래 이유). 아래는 같은 구성을 처음부터 다시 만들 때의 순서입니다.
+
 **순서를 지켜야 합니다.** `feat/guestbook`을 `main`에 합치는 것은 맨 마지막(4번 뒤)입니다. GitHub Pages가 켜진 채로 합치면 Pages가 저장소 맨 위 폴더를 그대로 내보내서, 첫 화면이 404가 되고 `src/`·`migrations/`가 사이트에 노출됩니다.
 
 1. `feat/guestbook` 브랜치에서 `npm run deploy` → 오류 없이 끝나는지만 확인 (workers.dev 주소는 Access를 거치지 않아 꺼 두었으므로, 이 단계에서는 아직 접속할 주소가 없습니다)
@@ -113,7 +117,7 @@ node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
    - `music.wonnyoi.com`용: 조건 `http.host eq "music.wonnyoi.com"`, 값은 지금 그대로 (곡찾기의 구글 로그인 팝업 때문에 `Cross-Origin-Opener-Policy: same-origin-allow-popups`가 필요합니다)
    - `wonnyoi.com`용: 조건 `http.host eq "wonnyoi.com"`, 모두 **Set static**으로, `Cross-Origin-Opener-Policy`는 `same-origin`, `Content-Security-Policy` 줄은 뺍니다 (화면과 API가 각자 더 엄격한 값을 붙입니다)
    - 규칙을 통째로 지우면 안 됩니다. 곡찾기는 모든 보안 헤더를 이 규칙에서 받습니다.
-3. Cloudflare DNS에서 `wonnyoi.com`의 기존 CNAME 레코드(`ericyoung0222-bot.github.io`) 삭제 → 바로 이어서 `wrangler.jsonc`에 `"routes": [{ "pattern": "wonnyoi.com", "custom_domain": true }]` 추가 후 `npm run deploy`. 이 사이 몇 분 동안은 사이트가 열리지 않습니다.
+3. Cloudflare DNS에서 `wonnyoi.com`의 기존 CNAME 레코드(`ericyoung0222-bot.github.io`) 삭제 → 바로 이어서 `wrangler.jsonc`에 `"routes": [{ "pattern": "wonnyoi.com", "custom_domain": true }]` 추가 후 `npm run deploy`. 이 사이 잠깐은 사이트가 열리지 않습니다. (레코드를 먼저 지우지 않으면 배포가 오류 100117 "already has externally managed DNS records"로 멈춥니다.)
    - DNS의 `_github-pages-challenge-…` TXT 레코드는 지우지 않습니다. 곡찾기(`music.wonnyoi.com`)가 계속 GitHub Pages에 있어서 필요합니다.
 4. GitHub 저장소 Settings → Pages에서 Pages 끄기 (Source를 None으로)
 5. `feat/guestbook`을 `main`에 합치기
