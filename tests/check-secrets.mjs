@@ -13,7 +13,8 @@ const PATTERNS = [
   [/\bAIza[0-9A-Za-z_-]{35}\b/, 'Google API 키'],
   [/\bGOCSPX-[0-9A-Za-z_-]{20,}\b/, 'Google OAuth 시크릿'],
   [/\b(SESSION_SECRET|LETTER_KEY|KAKAO_CLIENT_SECRET|GOOGLE_CLIENT_SECRET|TURNSTILE_SECRET|KAKAO_ADMIN_KEY)["']?\s*[=:]\s*["']?[A-Za-z0-9_\-+/=]{16,}/, '비밀값 대입'],
-  [/\b0x4[A-Za-z0-9_-]{20,}\b/, 'Turnstile 시크릿'],
+  // Turnstile 시크릿은 35자입니다. 24자인 사이트 키(공개값, wrangler.jsonc에 둠)는 걸리지 않게 길이로 구분합니다.
+  [/\b0x4[A-Za-z0-9_-]{28,}\b/, 'Turnstile 시크릿'],
 ];
 
 const problems = [];
