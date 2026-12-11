@@ -19,7 +19,7 @@
       "binding": "DB",
       "database_name": "wonnyoi",
       // D1을 만든 뒤 나온 ID로 바꿉니다(비밀값이 아님).
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "a790bd83-7266-4240-a5ae-c7e1c0ee7e53",
       "migrations_dir": "migrations"
     }
   ],
@@ -30,7 +30,8 @@
   "vars": {
     "APP_ORIGIN": "https://wonnyoi.com",
     // 문제가 생기면 "false"로 바꿔 바로 막을 수 있습니다.
-    //  WRITES_ENABLED: 새 글·편지·수정·닉네임 변경 (끄면 보안 기록도 DB 대신 로그에만 남김)
+    //  WRITES_ENABLED: 새 글·편지·수정·닉네임 변경 (끄면 보안 기록도 DB 대신 로그에만 남김.
+    //                  단, 계정 삭제·로그인 방식 연결/해제·주인 지정 기록은 계속 DB에 남김)
     //  SIGNUPS_ENABLED: 새 가입과 로그인 방식 연결
     //  LOGINS_ENABLED: 로그인 자체 (이미 로그인한 사람은 그대로 쓸 수 있음)
     "WRITES_ENABLED": "true",
@@ -39,11 +40,11 @@
     "GOOGLE_SCOPE": "openid",
     "KAKAO_CLIENT_ID": "ed93ab2a7875eb2b7fa50a78aa410f5b",
     "GOOGLE_CLIENT_ID": "271783105010-c69h82j7vcpnv2s94fs3c9k4mp1lsu8u.apps.googleusercontent.com",
-    "TURNSTILE_SITE_KEY": "",
-    "ACCESS_TEAM_DOMAIN": "",
-    "ACCESS_AUD": "",
-    "ADMIN_EMAIL": ""
+    "TURNSTILE_SITE_KEY": "0x4AAAAAAGhDEfOW93eEmHF1",
+    "ACCESS_TEAM_DOMAIN": "https://soft-recipe-92d4.cloudflareaccess.com",
+    "ACCESS_AUD": "6cf4900707f1042eb3a8550a7af78748005b3008973304f3a546fa76af1ab069"
   }
   // 비밀값(wrangler secret put): SESSION_SECRET, LETTER_KEY, KAKAO_CLIENT_SECRET,
-  // GOOGLE_CLIENT_SECRET, TURNSTILE_SECRET, (선택) KAKAO_ADMIN_KEY
+  // GOOGLE_CLIENT_SECRET, TURNSTILE_SECRET, ADMIN_EMAIL
+  // (ADMIN_EMAIL은 비밀번호 같은 값은 아니지만, 저장소가 공개라서 여기 적지 않고 같은 방법으로 넣습니다.)
 }
