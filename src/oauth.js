@@ -2,7 +2,7 @@
 // 받는 정보는 제공자의 고유 ID(와 카카오 닉네임)뿐이고, 제공자가 준 토큰은 저장하지 않습니다.
 import { HttpError, forbidden, notFound } from './errors.js';
 import { allowMemory, createSession, destroySession, enforceLimits, getSession, logEvent, sessionCookie } from './store.js';
-import { b64url, buildCookie, cleanProviderNickname, cookieConfig, fromB64url, newId, now, openJson, randomToken, readCookie, redirect, safeEqual, safeNextPath, sealJson, sha256Hex } from './util.js';
+import { b64url, buildCookie, cleanProviderNickname, cookieConfig, fromB64url, hmac, newId, now, openJson, randomToken, readCookie, redirect, safeEqual, safeNextPath, sealJson, sha256Hex } from './util.js';
 
 const STATE_TTL = 600;
 // 다른 로그인 방식을 연결하려면 로그인한 지 10분 안이어야 합니다(잠깐 빌린 세션으로 몰래 연결하는 것 방지).
@@ -176,6 +176,13 @@ async function fetchIdentity(env, config, code, pending) {
 const findIdentity = (env, name, uid) =>
   env.DB.prepare('SELECT user_id AS userId FROM identities WHERE provider = ?1 AND provider_uid = ?2').bind(name, uid).first();
 
+// 로그인 서비스가 방금 본인을 확인해 준 로그인을 찾으면서, 확인한 시각(seen_at)을 함께 남깁니다.
+// 카카오의 "연결 해제" 알림이 이 시각보다 앞선 일이면 처리하지 않습니다(webhook.js).
+// 세션을 만들 때가 아니라 여기서 남기는 이유: 그 사이 DB를 여러 번 오가는 동안 늦게 온 알림이 처리되면,
+// 카카오에서 방금 다시 동의하고 돌아온 사람의 계정이 지워지기 때문입니다.
+const confirmIdentity = (env, name, uid) =>
+  env.DB.prepare('UPDATE identities SET seen_at = MAX(seen_at, ?3) WHERE provider = ?1 AND provider_uid = ?2 RETURNING user_id AS userId').bind(name, uid, now()).first();
+
 const randomMark = () => [...crypto.getRandomValues(new Uint8Array(3))].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 
 /* ---------- 로그인 마무리 ---------- */
@@ -228,7 +235,9 @@ export async function finishLogin(env, ctx, request, url, name, ip, wide) {
   // 한 계정으로 로그인을 끝없이 되풀이하는 것을 막습니다(로그인할 때마다 세션 행이 생기기 때문입니다).
   // 한 로그인으로 되풀이할 수 있는 횟수: 1시간 10번(메모리), 하루 30번(DB).
   // 로그인할 때마다 세션 행이 생기므로, 메모리 제한이 비워져도 하루 상한은 남게 합니다.
-  const identityKey = (await sha256Hex(`${name}:${identity.uid}`)).slice(0, 22);
+  // 횟수표의 키에는 회원번호를 그대로 쓰지 않고, 서버 비밀값을 섞은 해시를 씁니다.
+  // (회원번호는 숫자라서 단순 해시는 DB만 읽을 수 있어도 되돌릴 수 있습니다.)
+  const identityKey = (await hmac(String(env.SESSION_SECRET), `id:${name}:${identity.uid}`)).slice(0, 22);
   const limited = async (rules, fields) => {
     try {
       await enforceLimits(env, ctx, rules, fields);
@@ -248,7 +257,7 @@ export async function finishLogin(env, ctx, request, url, name, ip, wide) {
     .run();
   if (used.meta.changes !== 1) return fail('state');
 
-  let existing = await findIdentity(env, name, identity.uid);
+  let existing = await confirmIdentity(env, name, identity.uid);
   const session = await getSession(env, request);
 
   // 다른 로그인 방식 연결: 시작할 때의 계정으로 지금도 로그인돼 있고, 그 로그인이 방금 한 것이어야 합니다.
@@ -272,7 +281,7 @@ export async function finishLogin(env, ctx, request, url, name, ip, wide) {
       if (await limited([{ key: `link:${session.userId}`, limit: 3, window: 86400 }], { ip, userId: session.userId })) return failLink('rate');
       try {
         // 동시에 두 번 들어와도 DB의 유일 조건이 하나만 남깁니다.
-        await env.DB.prepare('INSERT INTO identities (id, user_id, provider, provider_uid, created_at) VALUES (?1, ?2, ?3, ?4, ?5)')
+        await env.DB.prepare('INSERT INTO identities (id, user_id, provider, provider_uid, created_at, seen_at) VALUES (?1, ?2, ?3, ?4, ?5, ?5)')
           .bind(newId(), session.userId, name, identity.uid, now())
           .run();
       } catch {
@@ -302,7 +311,7 @@ export async function finishLogin(env, ctx, request, url, name, ip, wide) {
     try {
       await env.DB.batch([
         env.DB.prepare('INSERT INTO users (id, nickname, mark, created_at) VALUES (?1, ?2, ?3, ?4)').bind(userId, identity.nickname ?? '방문자', randomMark(), created),
-        env.DB.prepare('INSERT INTO identities (id, user_id, provider, provider_uid, created_at) VALUES (?1, ?2, ?3, ?4, ?5)').bind(newId(), userId, name, identity.uid, created),
+        env.DB.prepare('INSERT INTO identities (id, user_id, provider, provider_uid, created_at, seen_at) VALUES (?1, ?2, ?3, ?4, ?5, ?5)').bind(newId(), userId, name, identity.uid, created),
       ]);
       isNew = true;
     } catch (error) {

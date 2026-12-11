@@ -123,6 +123,8 @@ function startMock() {
     const provider = url.pathname.split('/')[1];
 
     if (url.pathname === '/cdn-cgi/access/certs') return send(200, { keys: [jwk] });
+    // 카카오 웹훅 토큰을 검증할 때 쓰는 공개키 목록(같은 시험용 키).
+    if (url.pathname === '/kakao/jwks') return send(200, { keys: [jwk] });
 
     if (url.pathname === '/turnstile/siteverify') {
       const ok = ['good-token', 'XXXX.DUMMY.TOKEN.XXXX'].includes(form.get('response')) && form.get('secret') === '1x0000000000000000000000000000000AA';
@@ -302,6 +304,19 @@ async function publicChecks() {
   // 본문 크기
   const big = await call('POST', '/api/guestbook', { body: JSON.stringify({ body: 'x'.repeat(1024 * 1024) }), headers: { 'content-type': 'application/json' } });
   check('B1 1MB 본문 거부', [401, 413].includes(big.status) && !leaks(big.text), big.status);
+
+  // 카카오 웹훅 주소: 로그인 없이 누구나 부를 수 있는 유일한 쓰기 주소
+  const hookType = { 'content-type': 'application/secevent+jwt' };
+  const hookGarbage = await call('POST', '/api/webhooks/kakao', { origin: null, body: 'not-a-token', headers: hookType });
+  const hookUnsigned = await call('POST', '/api/webhooks/kakao', { origin: null, headers: hookType, body: `${b64url(JSON.stringify({ alg: 'none', typ: 'secevent+jwt', kid: 'x' }))}.${b64url(JSON.stringify({ iss: 'https://kauth.kakao.com', sub: '1', iat: Math.floor(Date.now() / 1000), events: {} }))}.AA` });
+  const hookFromPage = await call('POST', '/api/webhooks/kakao', { body: 'not-a-token', headers: hookType });
+  const hookCross = await call('POST', '/api/webhooks/kakao', { origin: null, body: 'not-a-token', headers: { ...hookType, 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'no-cors' } });
+  const hookGet = await call('GET', '/api/webhooks/kakao');
+  check(
+    'W1 웹훅 주소: 토큰이 아닌 글자·서명 없는 토큰은 400, 브라우저가 보낸 요청은 403, GET은 404, 내부 정보 없음',
+    hookGarbage.status === 400 && hookGarbage.data?.err === 'invalid_request' && hookUnsigned.status === 400 && hookFromPage.status === 403 && hookCross.status === 403 && hookGet.status === 404 && ![hookGarbage, hookUnsigned, hookFromPage, hookCross].some((r) => leaks(r.text)),
+    [hookGarbage, hookUnsigned, hookFromPage, hookCross, hookGet].map((r) => `${r.status}:${r.text.slice(0, 40)}`).join(' | '),
+  );
 
   // 숨겨야 할 파일
   for (const path of ['/.dev.vars', '/.env', '/wrangler.jsonc', '/package.json', '/src/index.js', '/migrations/0001_init.sql', '/.git/config', '/DESIGN.local.md', '/tests/api-attack.mjs']) {
@@ -900,11 +915,46 @@ async function localChecks() {
     left.replace(/\s+/g, ' ').slice(0, 200),
   );
 
+  // 카카오 연결 해제 웹훅: 실제로 떠 있는 서버에서 서명 검증과 삭제가 이어지는지
+  await resetLimits();
+  const hookUser = { id: 3000000 + (RUN % 1000000), nickname: '연결끊을사람' };
+  const hooked = await login('kakao', hookUser);
+  const hookClientId = new URL(hooked.start.location).searchParams.get('client_id');
+  const hookPost = await write(hooked.jar, 'POST', '/api/guestbook', { body: '곧 지워질 글', turnstile: 'good-token' });
+  const setFor = (uid, options) =>
+    mintJwt(
+      {
+        iss: 'https://kauth.kakao.com',
+        aud: hookClientId,
+        sub: String(uid),
+        iat: Math.floor(Date.now() / 1000),
+        toe: Math.floor(Date.now() / 1000),
+        jti: randomBytes(8).toString('hex'),
+        events: { 'https://schemas.openid.net/secevent/oauth/event-type/user-unlinked': { subject: { subject_type: 'iss-sub', iss: 'https://kauth.kakao.com', sub: String(uid) }, reason: 'UNLINK_FROM_APPS' } },
+      },
+      { header: { alg: 'RS256', kid: 'test-key-1', typ: 'secevent+jwt' }, ...options },
+    );
+  const sendHook = (token) => call('POST', '/api/webhooks/kakao', { origin: null, body: token, headers: { 'content-type': 'application/secevent+jwt' } });
+  const hookForged = await sendHook(setFor(hookUser.id, { key: otherKeys.privateKey }));
+  const hookAsLoginToken = await sendHook(setFor(hookUser.id, { header: { alg: 'RS256', kid: 'test-key-1', typ: 'JWT' } }));
+  // 모르는 키 번호는 "가짜"(400)가 아니라 "지금은 확인할 수 없음"(503)으로 답합니다(카카오가 키를 막 바꿨을 수도 있으므로).
+  const hookUnknownKey = await sendHook(setFor(hookUser.id, { key: otherKeys.privateKey, header: { alg: 'RS256', kid: 'no-such-key', typ: 'secevent+jwt' } }));
+  const hookStillThere = (await call('GET', '/api/me', { jar: hooked.jar })).data?.data?.user?.nickname;
+  check(
+    'W2 남의 키로 서명한 웹훅 토큰(400)·모르는 키 번호(503)·로그인용 토큰 모양(400)은 처리되지 않고 계정은 그대로',
+    hookForged.status === 400 && hookForged.data?.err === 'invalid_key' && hookUnknownKey.status === 503 && hookAsLoginToken.status === 400 && hookStillThere === hookUser.nickname && hookPost.status === 201,
+    `${hookForged.status}:${hookForged.text.slice(0, 60)} / ${hookUnknownKey.status} / ${hookAsLoginToken.status} / ${hookStillThere}`,
+  );
+  const hookReal = await sendHook(setFor(hookUser.id));
+  const hookGone = (await call('GET', '/api/me', { jar: hooked.jar })).data?.data?.user;
+  const hookLeft = scalar(`SELECT (SELECT count(*) FROM identities WHERE provider_uid = '${hookUser.id}') + (SELECT count(*) FROM guestbook WHERE body = '곧 지워질 글') AS n`);
+  check('W3 카카오가 서명한 연결 해제 알림: 202, 그 사람의 계정·글·세션이 삭제됨', hookReal.status === 202 && hookReal.text === '' && hookGone === null && hookLeft === 0, `${hookReal.status} ${JSON.stringify(hookGone)} ${hookLeft}`);
+
   // 보안 기록
   await pause(300);
   const events = sql('SELECT type, count(*) AS n FROM security_events GROUP BY type');
-  const expectedEvents = ['login_failed', 'csrf_rejected', 'rate_limited', 'bot_check_failed', 'admin_denied', 'account_deleted', 'identity_linked', 'identity_unlinked', 'owner_set'];
-  check('G1 보안 사건이 기록됨 (로그인 실패, CSRF 거부, 횟수 초과, 봇 검사 실패, 관리자 거부, 계정 삭제, 로그인 방식 연결·해제, 주인 지정)', expectedEvents.every((type) => events.includes(type)), events.replace(/\s+/g, ' ').slice(0, 400));
+  const expectedEvents = ['login_failed', 'csrf_rejected', 'rate_limited', 'bot_check_failed', 'admin_denied', 'account_deleted', 'identity_linked', 'identity_unlinked', 'owner_set', 'webhook_rejected'];
+  check('G1 보안 사건이 기록됨 (로그인 실패, CSRF 거부, 횟수 초과, 봇 검사 실패, 관리자 거부, 계정 삭제, 로그인 방식 연결·해제, 주인 지정, 웹훅 거부)', expectedEvents.every((type) => events.includes(type)), events.replace(/\s+/g, ' ').slice(0, 400));
   const eventDump = sql('SELECT * FROM security_events');
   check('G2 기록에 IP 원문·본문·토큰·닉네임이 없음', !/127\.0\.0\.1|::1|good-token|원영친구|비밀|sid=/.test(eventDump));
 }

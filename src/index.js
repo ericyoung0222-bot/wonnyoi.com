@@ -60,13 +60,15 @@ function throttle(env, ctx, request, url, ip, wide) {
       throw forbidden();
     }
     if (!allowMemory([{ key: `xnav:${ip}`, limit: 60, window: 60 }])) throw rateLimited();
-    return;
+    return [];
   }
   const rules = [];
   // 넓은 대역(/48) 규칙을 먼저 봅니다. 막힌 대역은 주소를 바꿔도 새 칸을 만들지 못합니다.
   if (wide) rules.push({ key: `apiw:${wide}`, limit: 1500, window: 60 });
   rules.push({ key: `api:${ip}`, limit: 150, window: 60 }, { key: `apih:${ip}`, limit: 1500, window: 3600 });
   if (!allowMemory(rules)) throw rateLimited();
+  // 센 규칙을 돌려줍니다. 카카오 웹훅은 서명이 확인된 알림의 횟수를 돌려놓을 때 씁니다.
+  return rules;
 }
 
 // 봇 검사를 부르는 횟수 자체에 두는 제한(메모리). 봇 검사에 실패한 시도는 글 수 한도에는 들어가지 않습니다.
@@ -513,16 +515,16 @@ async function admit(request, env, ctx, url) {
   }
   const ip = await ipHash(env, request);
   const wide = await ipWideHash(env, request);
-  throttle(env, ctx, request, url, ip, wide);
-  return { ip, wide };
+  const charged = throttle(env, ctx, request, url, ip, wide);
+  return { ip, wide, charged };
 }
 
 async function handleApi(request, env, ctx, url) {
   const method = request.method;
   if (!['GET', 'POST', 'PATCH', 'DELETE'].includes(method)) throw new HttpError(405, 'method');
-  const { ip, wide } = await admit(request, env, ctx, url);
+  const { ip, wide, charged } = await admit(request, env, ctx, url);
   // 카카오 서버가 보내는 알림. 브라우저가 보낸 요청이 아니므로 아래의 "같은 사이트" 확인 대신 카카오의 서명을 확인합니다.
-  if (method === 'POST' && url.pathname === '/api/webhooks/kakao') return kakaoWebhook(env, ctx, request, ip, wide);
+  if (method === 'POST' && url.pathname === '/api/webhooks/kakao') return kakaoWebhook(env, ctx, request, ip, wide, charged);
   if (method !== 'GET') assertSameOrigin(env, ctx, request, ip);
 
   const parts = url.pathname.slice('/api/'.length).split('/');

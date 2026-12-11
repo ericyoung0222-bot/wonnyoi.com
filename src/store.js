@@ -53,13 +53,24 @@ export async function destroyAllSessions(env, userId) {
 
 // 계정 하나를 통째로 지우는 문장 묶음(편지·글·세션·로그인 방식·계정). batch로 한 번에 실행합니다.
 // 본인이 계정 화면에서 지울 때와, 카카오가 "연결을 끊었다"고 알려 올 때 함께 씁니다.
-export const accountDeletion = (env, userId) => [
-  env.DB.prepare('DELETE FROM letters WHERE user_id = ?1').bind(userId),
-  env.DB.prepare('DELETE FROM guestbook WHERE user_id = ?1').bind(userId),
-  env.DB.prepare('DELETE FROM sessions WHERE user_id = ?1').bind(userId),
-  env.DB.prepare('DELETE FROM identities WHERE user_id = ?1').bind(userId),
-  env.DB.prepare('DELETE FROM users WHERE id = ?1').bind(userId),
-];
+// claimed를 주면, 한 번 쓴 값 표(oauth_used)에 그 표식이 있을 때만 각 문장이 실행됩니다.
+// (카카오 알림 처리에서 "지워도 되는지"를 같은 묶음 안에서 확인하는 데 씁니다.)
+export const accountDeletion = (env, userId, claimed = null) =>
+  claimed === null
+    ? [
+        env.DB.prepare('DELETE FROM letters WHERE user_id = ?1').bind(userId),
+        env.DB.prepare('DELETE FROM guestbook WHERE user_id = ?1').bind(userId),
+        env.DB.prepare('DELETE FROM sessions WHERE user_id = ?1').bind(userId),
+        env.DB.prepare('DELETE FROM identities WHERE user_id = ?1').bind(userId),
+        env.DB.prepare('DELETE FROM users WHERE id = ?1').bind(userId),
+      ]
+    : [
+        env.DB.prepare('DELETE FROM letters WHERE user_id = ?1 AND EXISTS (SELECT 1 FROM oauth_used WHERE state_hash = ?2)').bind(userId, claimed),
+        env.DB.prepare('DELETE FROM guestbook WHERE user_id = ?1 AND EXISTS (SELECT 1 FROM oauth_used WHERE state_hash = ?2)').bind(userId, claimed),
+        env.DB.prepare('DELETE FROM sessions WHERE user_id = ?1 AND EXISTS (SELECT 1 FROM oauth_used WHERE state_hash = ?2)').bind(userId, claimed),
+        env.DB.prepare('DELETE FROM identities WHERE user_id = ?1 AND EXISTS (SELECT 1 FROM oauth_used WHERE state_hash = ?2)').bind(userId, claimed),
+        env.DB.prepare('DELETE FROM users WHERE id = ?1 AND EXISTS (SELECT 1 FROM oauth_used WHERE state_hash = ?2)').bind(userId, claimed),
+      ];
 
 // CSRF 토큰은 세션 값에서 서버 비밀값으로 계산합니다. 따로 저장하지 않습니다.
 export const csrfFor = (env, token) => hmac(String(env.SESSION_SECRET), `csrf:${token}`);
@@ -116,6 +127,17 @@ export function allowMemory(rules, { byAccount = false } = {}) {
   }
   for (const rule of rules) counterFor(table, `m:${rule.key}:${rule.window}`, rule.window).n += 1;
   return true;
+}
+
+// allowMemory가 센 횟수를 한 번 돌려놓습니다(접속 주소 쪽 표만).
+// 카카오 웹훅에서 씁니다: 서명을 확인하기 전에는 누구의 요청이든 세고, 카카오의 서명이 확인되면 돌려놓습니다.
+// 그러지 않으면 카카오 서버 한 주소에서 진짜 알림이 몰릴 때 다른 사람의 알림이 한도에 걸려 버립니다.
+export function refundMemory(rules) {
+  const current = now();
+  for (const rule of rules) {
+    const entry = addressCounters.get(`m:${rule.key}:${rule.window}`);
+    if (entry && entry.start === Math.floor(current / rule.window) * rule.window && entry.n > 0) entry.n -= 1;
+  }
 }
 
 // DB로 세는 제한. rules: [{ key, limit, window }]. 하나라도 넘으면 429로 거부하고 기록을 남깁니다.
@@ -197,7 +219,8 @@ export async function enforceLimits(env, ctx, rules, eventFields = {}) {
 // 한 종류를 일부러 채워도 다른 종류의 기록은 계속 남습니다.
 const EVENTS_PER_MINUTE = 10;
 const EVENTS_PER_DAY = 40;
-// 드물고 중요한 일은 항상 DB에 남깁니다(이 일들은 어차피 로그인한 사용자의 DB 쓰기와 함께 일어납니다).
+// 드물고 중요한 일은 항상 DB에 남깁니다. 글쓰기를 긴급 차단한 동안에도 남깁니다.
+// (이 일들은 로그인한 사용자의 DB 쓰기나 카카오가 서명한 알림과 함께만 일어나므로, 아무나 늘릴 수 없습니다.)
 const ALWAYS_STORED = new Set(['account_deleted', 'identity_linked', 'identity_unlinked', 'owner_set']);
 let eventMinute = 0;
 let eventDay = 0;
@@ -236,7 +259,8 @@ export function logEvent(env, ctx, type, fields = {}) {
   };
   console.log(JSON.stringify({ security_event: record }));
   // 글쓰기를 긴급 차단한 동안에는 기록도 DB에 쓰지 않고 로그에만 남깁니다.
-  if (env.WRITES_ENABLED !== 'true' || !mayStoreEvent(type)) return;
+  // 예외: 계정 삭제, 로그인 방식 연결·해제, 주인 지정은 차단 중에도 실제로 일어나므로 DB에 남깁니다.
+  if ((env.WRITES_ENABLED !== 'true' && !ALWAYS_STORED.has(type)) || !mayStoreEvent(type)) return;
   ctx.waitUntil(
     env.DB.prepare('INSERT INTO security_events (id, at, type, user_id, ip_hash, detail) VALUES (?1, ?2, ?3, ?4, ?5, ?6)')
       .bind(newId(), record.at, record.type, record.userId, record.ip, record.detail)

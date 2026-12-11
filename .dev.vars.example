@@ -11,6 +11,7 @@ KAKAO_CLIENT_SECRET=<test-kakao-secret>
 KAKAO_AUTH_URL=http://127.0.0.1:8799/kakao/authorize
 KAKAO_TOKEN_URL=http://127.0.0.1:8799/kakao/token
 KAKAO_USER_URL=http://127.0.0.1:8799/kakao/user
+KAKAO_JWKS_URL=http://127.0.0.1:8799/kakao/jwks
 GOOGLE_CLIENT_ID=test-google-client
 GOOGLE_CLIENT_SECRET=<test-google-secret>
 GOOGLE_AUTH_URL=http://127.0.0.1:8799/google/authorize
