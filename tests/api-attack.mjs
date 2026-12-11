@@ -298,7 +298,9 @@ async function publicChecks() {
     await call('GET', '/api/admin/letters/%2e%2e%2f%2e%2e%2fme'),
     await call('DELETE', '/api/guestbook'),
   ];
-  check('E1 오류 응답에 스택·쿼리 같은 내부 정보 없음', probes.every((r) => r.status >= 400 && !leaks(r.text)), probes.map((r) => `${r.status}:${r.text.slice(0, 60)}`).join(' | '));
+  // 실서버에서는 관리자 경로가 Worker에 닿기 전에 Cloudflare Access가 로그인 화면으로 돌려보냅니다(302).
+  const toAccessLogin = (r) => LIVE && r.status === 302 && /^https:\/\/[a-z0-9-]+\.cloudflareaccess\.com\/cdn-cgi\/access\/login\//.test(r.location || '');
+  check('E1 오류 응답에 스택·쿼리 같은 내부 정보 없음', probes.every((r) => (r.status >= 400 || toAccessLogin(r)) && !leaks(r.text)), probes.map((r) => `${r.status}:${r.text.slice(0, 60)}`).join(' | '));
   check('E2 오류 응답은 짧은 코드만', probes.filter((r) => r.data).every((r) => Object.keys(r.data).sort().join() === 'error,ok'));
 
   // 본문 크기
