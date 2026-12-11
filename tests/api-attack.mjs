@@ -162,6 +162,8 @@ function startMock() {
       const challengeOk = entry && entry.method === 'S256' && createHash('sha256').update(verifier).digest('base64url') === entry.challenge;
       const secretOk = form.get('client_secret') === `test-${provider}-secret`;
       mock.tokenCalls.push({ provider, challengeOk: Boolean(challengeOk), secretOk, redirectOk: entry && form.get('redirect_uri') === entry.redirectUri });
+      // tokenRefuse: 로그인 서비스가 토큰 요청을 거절하는 경우(예: 클라이언트 시크릿이 틀림)를 흉내 냅니다.
+      if (mock.flags.tokenRefuse) return send(401, mock.flags.tokenRefuse);
       if (!entry || !challengeOk || !secretOk || form.get('redirect_uri') !== entry.redirectUri || form.get('grant_type') !== 'authorization_code') {
         return send(400, { error: 'invalid_grant' });
       }
@@ -409,6 +411,29 @@ async function localChecks() {
     mock.flags[flag] = false;
     check(`O6 구글 토큰 검증 실패(${flag}) 시 로그인 거부`, bad.callback.location === '/login?error=provider' && !bad.jar.cookies.has('sid'), bad.callback.location);
   }
+  // 로그인 서비스가 거절했을 때: 화면에는 provider만 보이고, 기록에는 막힌 단계와 서비스가 준 짧은 코드만 남습니다.
+  // 코드 자리에 엉뚱한 글이 오면 기록에 넣지 않고 HTTP 상태만 남깁니다.
+  await resetLimits();
+  const failedWith = (detail) => scalar(`SELECT count(*) AS n FROM security_events WHERE type = 'login_failed' AND detail = '${detail}'`);
+  const details = ['kakao:provider:token:KOE010', 'kakao:provider:token:http401', 'google:provider:idtoken:nonce'];
+  const beforeRefusal = details.map(failedWith);
+  mock.flags.tokenRefuse = { error: 'invalid_client', error_description: 'Bad client credentials', error_code: 'KOE010' };
+  const refusedToken = await login('kakao', kakaoA, { jar: new Jar() });
+  mock.flags.tokenRefuse = { error: 'x'.repeat(200), error_description: '<script>alert(1)</script>', error_code: "KOE010'; DROP TABLE users;--" };
+  const refusedOdd = await login('kakao', kakaoA, { jar: new Jar() });
+  mock.flags.tokenRefuse = null;
+  mock.flags.googleBadNonce = true;
+  const refusedNonce = await login('google', googleB, { jar: new Jar() });
+  mock.flags.googleBadNonce = false;
+  const afterRefusal = details.map(failedWith);
+  const leaked = scalar("SELECT count(*) AS n FROM security_events WHERE detail LIKE '%DROP%' OR detail LIKE '%script%' OR detail LIKE '%Bad client%' OR detail LIKE '%xxxx%'");
+  check(
+    'O10 로그인 서비스가 거절하면 화면에는 provider만, 기록에는 단계와 짧은 코드만 남음(본문·엉뚱한 글은 남지 않음)',
+    [refusedToken, refusedOdd, refusedNonce].every((r) => r.callback.location === '/login?error=provider' && !r.jar.cookies.has('sid')) &&
+      afterRefusal.every((n, i) => n === beforeRefusal[i] + 1) &&
+      leaked === 0,
+    `${refusedToken.callback.location} ${refusedOdd.callback.location} ${refusedNonce.callback.location} / ${beforeRefusal} -> ${afterRefusal} / leaked=${leaked}`,
+  );
   const crossed = new Jar();
   const kStart = await call('GET', '/api/auth/kakao/start', { jar: crossed });
   const kState = new URL(kStart.location).searchParams.get('state');

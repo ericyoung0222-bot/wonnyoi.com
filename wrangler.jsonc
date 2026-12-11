@@ -8,6 +8,9 @@
   "preview_urls": false,
   // 이 Worker가 wonnyoi.com 전체를 받습니다(Cloudflare가 DNS 레코드와 인증서를 관리).
   "routes": [{ "pattern": "wonnyoi.com", "custom_domain": true }],
+  // 로컬 실행(`npm run dev`)에서는 요청 주소를 위 도메인으로 바꾸지 않고 localhost 그대로 둡니다.
+  // (이 설정이 없으면 Worker가 "주소가 APP_ORIGIN과 다르다"며 모든 요청에 404를 냅니다.)
+  "dev": { "host": "localhost:8787", "upstream_protocol": "http" },
   // 정적 파일은 public/ 에서 Cloudflare가 직접 내보냅니다(무료·무제한).
   // /api 와 /admin 만 Worker 코드가 먼저 실행됩니다.
   "assets": {

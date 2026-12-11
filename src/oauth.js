@@ -119,12 +119,25 @@ async function postForm(url, fields) {
     body: new URLSearchParams(fields),
     signal: AbortSignal.timeout(8000),
   });
-  if (!response.ok) return null;
   const data = await response.json().catch(() => null);
-  return data && typeof data === 'object' ? data : null;
+  return { ok: response.ok, status: response.status, data: data && typeof data === 'object' ? data : null };
 }
 
-async function fetchIdentity(env, config, code, pending) {
+// 로그인 서비스가 거절한 이유를 기록용 짧은 코드로 줄입니다(예: KOE010, invalid_grant, http401).
+// 응답 본문은 남기지 않습니다. 정해진 글자만 통과시켜 기록에 엉뚱한 글이 들어가지 않게 합니다.
+function refusalCode(reply) {
+  for (const value of [reply.data?.error_code, reply.data?.error]) {
+    if (typeof value === 'string' && /^[A-Za-z0-9_]{1,24}$/.test(value)) return value;
+  }
+  return `http${reply.status}`;
+}
+
+// note(단계:이유)는 실패했을 때 어디서 막혔는지 보안 기록에 남기기 위한 것입니다.
+async function fetchIdentity(env, config, code, pending, note) {
+  const stop = (why) => {
+    note(why);
+    return null;
+  };
   const fields = {
     grant_type: 'authorization_code',
     client_id: config.clientId,
@@ -133,43 +146,47 @@ async function fetchIdentity(env, config, code, pending) {
     code_verifier: pending.v,
   };
   if (config.clientSecret) fields.client_secret = config.clientSecret;
-  const token = await postForm(config.tokenUrl, fields);
-  if (!token) return null;
+  note('token:network');
+  const reply = await postForm(config.tokenUrl, fields);
+  if (!reply.ok) return stop(`token:${refusalCode(reply)}`);
+  const token = reply.data;
+  if (!token) return stop('token:body');
 
   if (config.name === 'kakao') {
-    if (typeof token.access_token !== 'string') return null;
+    if (typeof token.access_token !== 'string') return stop('token:body');
+    note('user:network');
     const response = await fetch(config.userUrl, {
       headers: { Authorization: `Bearer ${token.access_token}`, Accept: 'application/json' },
       signal: AbortSignal.timeout(8000),
     });
-    if (!response.ok) return null;
+    if (!response.ok) return stop(`user:http${response.status}`);
     const user = await response.json().catch(() => null);
     // 숫자 ID는 정확히 표현되는 범위(2^53 미만)만 받습니다. 그보다 크면 서로 다른 ID가 같은 수로 읽혀
     // 남의 계정과 겹칠 수 있습니다.
     let uid = '';
     if (typeof user?.id === 'number') uid = Number.isSafeInteger(user.id) ? String(user.id) : '';
     else if (typeof user?.id === 'string') uid = user.id;
-    if (!/^[1-9]\d{0,19}$/.test(uid)) return null;
+    if (!/^[1-9]\d{0,19}$/.test(uid)) return stop('user:id');
     const nickname = cleanProviderNickname(user.kakao_account?.profile?.nickname) ?? cleanProviderNickname(user.properties?.nickname);
     return { uid, nickname };
   }
 
   // 구글: ID 토큰을 구글 토큰 주소에서 HTTPS로 직접 받았으므로 발급자·대상·만료·nonce를 확인합니다.
-  if (typeof token.id_token !== 'string') return null;
+  if (typeof token.id_token !== 'string') return stop('token:body');
   const parts = token.id_token.split('.');
-  if (parts.length !== 3) return null;
+  if (parts.length !== 3) return stop('idtoken:shape');
   let claims;
   try {
     claims = JSON.parse(decoder.decode(fromB64url(parts[1])));
   } catch {
-    return null;
+    return stop('idtoken:shape');
   }
-  if (!claims || typeof claims !== 'object') return null;
-  if (claims.iss !== 'https://accounts.google.com' && claims.iss !== 'accounts.google.com') return null;
-  if (claims.aud !== config.clientId) return null;
-  if (typeof claims.exp !== 'number' || claims.exp <= now()) return null;
-  if (typeof claims.nonce !== 'string' || !safeEqual(claims.nonce, pending.n)) return null;
-  if (typeof claims.sub !== 'string' || !/^[0-9]{1,255}$/.test(claims.sub)) return null;
+  if (!claims || typeof claims !== 'object') return stop('idtoken:shape');
+  if (claims.iss !== 'https://accounts.google.com' && claims.iss !== 'accounts.google.com') return stop('idtoken:iss');
+  if (claims.aud !== config.clientId) return stop('idtoken:aud');
+  if (typeof claims.exp !== 'number' || claims.exp <= now()) return stop('idtoken:exp');
+  if (typeof claims.nonce !== 'string' || !safeEqual(claims.nonce, pending.n)) return stop('idtoken:nonce');
+  if (typeof claims.sub !== 'string' || !/^[0-9]{1,255}$/.test(claims.sub)) return stop('idtoken:sub');
   return { uid: claims.sub, nickname: null };
 }
 
@@ -226,12 +243,19 @@ export async function finishLogin(env, ctx, request, url, name, ip, wide) {
   if (code.length < 1 || code.length > 2048) return fail('code');
 
   let identity = null;
+  let stoppedAt = 'unknown';
   try {
-    identity = await fetchIdentity(env, config, code, pending);
+    identity = await fetchIdentity(env, config, code, pending, (why) => {
+      stoppedAt = why;
+    });
   } catch {
     identity = null;
   }
-  if (!identity) return fail('provider');
+  if (!identity) {
+    // 화면에는 "provider"만 보여 주고, 어느 단계에서 어떤 코드로 막혔는지는 기록에만 남깁니다.
+    logEvent(env, ctx, 'login_failed', { ip, detail: `${name}:provider:${stoppedAt}` });
+    return bounce('provider');
+  }
   // 한 계정으로 로그인을 끝없이 되풀이하는 것을 막습니다(로그인할 때마다 세션 행이 생기기 때문입니다).
   // 한 로그인으로 되풀이할 수 있는 횟수: 1시간 10번(메모리), 하루 30번(DB).
   // 로그인할 때마다 세션 행이 생기므로, 메모리 제한이 비워져도 하루 상한은 남게 합니다.
