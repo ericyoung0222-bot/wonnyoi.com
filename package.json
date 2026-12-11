@@ -13,7 +13,7 @@
     "test:live": "node tests/api-attack.mjs https://wonnyoi.com && node tests/home-attack.cjs https://wonnyoi.com"
   },
   "devDependencies": {
-    "playwright-core": "^1.65.1",
+    "playwright-core": "^1.65.2",
     "wrangler": "^4.169.1"
   }
 }
