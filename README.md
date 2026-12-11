@@ -37,8 +37,8 @@ npm run dev
 
 | 명령 | 내용 |
 |---|---|
-| `node tests/offline-attack.mjs` | 서버 없이 실행. 실서비스 설정, 긴급 차단 스위치, 시간이 흘러야 드러나는 제한을 확인 (19가지) |
-| `node tests/api-attack.mjs` | API 공격 152가지. 모의 카카오·구글·Turnstile·Access 서버를 스스로 띄웁니다 |
+| `node tests/offline-attack.mjs` | 서버 없이 실행. 실서비스 설정, 긴급 차단 스위치, 시간이 흘러야 드러나는 제한, 카카오 연결 해제 알림(웹훅)의 위조·재전송·순서·로그인과 겹치는 순간을 확인 (42가지) |
+| `node tests/api-attack.mjs` | API 공격 155가지. 모의 카카오·구글·Turnstile·Access 서버를 스스로 띄웁니다 |
 | `node tests/browser-attack.mjs` | 실제 브라우저(Edge)로 로그인·글쓰기·편지·관리자 화면을 눌러 보며 저장형 XSS와 화면 동작 확인 (34가지) |
 | `node tests/home-attack.cjs` | 소개 페이지에 대한 주입·프레임 공격 |
 | `npm test` | 위 넷을 차례로 |
@@ -57,6 +57,7 @@ npm run dev
 4. 같은 화면의 **클라이언트 시크릿**: 값이 `KAKAO_CLIENT_SECRET`입니다 (기본으로 켜져 있음)
 5. **[카카오 로그인] > [사용 설정]**: 상태를 **ON**
 6. **[카카오 로그인] > [동의항목] > [개인정보]**: **닉네임**만 **필수 동의**로. 이메일·프로필 사진은 설정하지 않습니다
+7. (주소 전환 뒤) **[앱] > [웹훅] > [계정 상태 변경 웹훅] > 웹훅 등록**: 웹훅 URL에 `https://wonnyoi.com/api/webhooks/kakao`, 변경 이벤트는 **User Unlinked**. 등록한 뒤 **[도구] > [웹훅 테스트]**로 한 번 보내 보고, Workers 로그(`security_event`)에 `webhook_rejected`가 남지 않는지 확인합니다(남았다면 `detail`에 이유가 있습니다). 어드민 키를 쓰는 예전 "연결 해제 웹훅"은 등록하지 않습니다
 
 ### 2. 구글 로그인 앱
 
@@ -72,14 +73,14 @@ npm run dev
 2. DB 만들기: `npx wrangler d1 create wonnyoi` → 출력된 `database_id`를 `wrangler.jsonc`에 넣습니다 (비밀값 아님)
 3. 스키마 적용: `npm run db:remote` (`migrations/`의 파일을 순서대로 적용합니다)
 4. **Turnstile**: Cloudflare 대시보드 → **Turnstile** → **Add widget** → 호스트 이름 `wonnyoi.com`, 모드 Managed. Site Key가 `TURNSTILE_SITE_KEY`, Secret Key가 `TURNSTILE_SECRET`입니다
-5. **Access**: **Zero Trust** → **Integrations > Identity providers**에 **One-time PIN** 추가 → **Access controls > Applications > Create new application > Self-hosted**
+5. **Access**: **Zero Trust**(처음 열면 요금제를 고르라고 합니다. **Free**를 고르면 되고, 0원이어도 결제 수단 확인 화면을 한 번 거칩니다) → **Integrations > Identity providers**에 **One-time PIN** 추가 → **Access controls > Applications > Create new application > Self-hosted**
    - 공개 호스트 이름 두 개: 도메인 `wonnyoi.com` + 경로 `admin`, 도메인 `wonnyoi.com` + 경로 `api/admin`
    - 정책: **Allow**, Include **Emails** = 내 이메일 하나
    - 만든 뒤 보이는 **Application Audience (AUD) Tag**가 `ACCESS_AUD`, 팀 주소 `https://<팀이름>.cloudflareaccess.com`이 `ACCESS_TEAM_DOMAIN`(끝에 `/` 없이)
 
 ### 4. 설정값 넣기
 
-비밀이 아닌 값은 `wrangler.jsonc`의 `vars`에 넣습니다: `KAKAO_CLIENT_ID`, `GOOGLE_CLIENT_ID`, `TURNSTILE_SITE_KEY`, `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`, `ADMIN_EMAIL`.
+비밀이 아닌 값은 `wrangler.jsonc`의 `vars`에 넣습니다: `KAKAO_CLIENT_ID`, `GOOGLE_CLIENT_ID`, `TURNSTILE_SITE_KEY`, `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`.
 
 비밀값은 하나씩 아래 명령을 실행하고, 물어볼 때 값을 붙여 넣습니다.
 
@@ -89,7 +90,10 @@ npx wrangler secret put LETTER_KEY
 npx wrangler secret put KAKAO_CLIENT_SECRET
 npx wrangler secret put GOOGLE_CLIENT_SECRET
 npx wrangler secret put TURNSTILE_SECRET
+npx wrangler secret put ADMIN_EMAIL
 ```
+
+`ADMIN_EMAIL`(관리자 화면에 들어갈 수 있는 이메일 하나)은 비밀번호 같은 값은 아니지만, 이 저장소가 공개라서 `wrangler.jsonc`에 적지 않고 같은 방법으로 넣습니다. 넣지 않으면 관리자 화면은 누구에게도 열리지 않습니다.
 
 `SESSION_SECRET`과 `LETTER_KEY`는 직접 만드는 무작위 값입니다. 아래 명령이 32바이트 값을 하나 출력합니다. 두 번 실행해 서로 다른 값을 씁니다.
 
@@ -104,6 +108,7 @@ node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
 **순서를 지켜야 합니다.** `feat/guestbook`을 `main`에 합치는 것은 맨 마지막(4번 뒤)입니다. GitHub Pages가 켜진 채로 합치면 Pages가 저장소 맨 위 폴더를 그대로 내보내서, 첫 화면이 404가 되고 `src/`·`migrations/`가 사이트에 노출됩니다.
 
 1. `feat/guestbook` 브랜치에서 `npm run deploy` → 오류 없이 끝나는지만 확인 (workers.dev 주소는 Access를 거치지 않아 꺼 두었으므로, 이 단계에서는 아직 접속할 주소가 없습니다)
+   - 계정에서 Worker를 처음 올릴 때 정리 작업(cron) 등록이 오류 10063으로 실패하면, Cloudflare 대시보드의 **Workers & Pages** 화면을 한 번 연 뒤 다시 배포합니다(계정의 workers.dev 이름이 그때 만들어집니다)
 2. Cloudflare **Rules → Transform Rules → Modify Response Header**의 "Security headers" 규칙을 둘로 나눕니다. 지금 규칙은 모든 호스트에 같은 헤더를 붙이는데, Worker가 직접 붙이는 값과 다릅니다. 이 규칙은 Worker의 응답에도 적용되므로, 그대로 두면 Worker의 더 엄격한 값이 덮이거나 같은 헤더가 두 번 붙습니다(전환 뒤 6번에서 실제 응답으로 확인합니다).
    - `music.wonnyoi.com`용: 조건 `http.host eq "music.wonnyoi.com"`, 값은 지금 그대로 (곡찾기의 구글 로그인 팝업 때문에 `Cross-Origin-Opener-Policy: same-origin-allow-popups`가 필요합니다)
    - `wonnyoi.com`용: 조건 `http.host eq "wonnyoi.com"`, 모두 **Set static**으로, `Cross-Origin-Opener-Policy`는 `same-origin`, `Content-Security-Policy` 줄은 뺍니다 (화면과 API가 각자 더 엄격한 값을 붙입니다)
@@ -128,11 +133,12 @@ node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
 
   | 값 | 끄면 막히는 것 |
   |---|---|
-  | `WRITES_ENABLED` | 새 글·편지·수정·닉네임 변경. 보안 기록도 DB 대신 로그에만 남깁니다 |
+  | `WRITES_ENABLED` | 새 글·편지·수정·닉네임 변경. 보안 기록도 DB 대신 로그에만 남깁니다(계정 삭제, 로그인 방식 연결·해제, 주인 지정 기록은 예외로 계속 DB에 남김) |
   | `SIGNUPS_ENABLED` | 새 가입, 로그인 방식 연결 |
   | `LOGINS_ENABLED` | 로그인 자체. 이미 로그인한 사람은 그대로 쓸 수 있습니다 |
 
-  누군가 요청을 퍼부어 DB 쓰기 한도를 깎는 것 같으면 셋 다 끕니다. 그러면 DB에 쓰는 길이 로그인한 사람의 로그아웃·삭제만 남습니다.
+  누군가 요청을 퍼부어 DB 쓰기 한도를 깎는 것 같으면 셋 다 끕니다. 그러면 DB에 쓰는 길이 로그인한 사람의 로그아웃·삭제와 카카오가 서명해 보낸 연결 해제 알림만 남습니다.
+- **카카오에서 연결을 끊은 사람:** 사용자가 카카오계정의 "연결된 서비스 관리"에서 이 사이트를 끊거나 카카오계정을 지우면, 카카오가 서명한 알림을 `/api/webhooks/kakao`로 보냅니다. 카카오로 처음 가입한 계정은 글·편지·세션까지 통째로 지우고, 카카오를 나중에 덧붙인 계정은 카카오 로그인만 떼고 모든 기기에서 로그아웃시킵니다. 이 알림은 차단 스위치와 상관없이 처리합니다(지워 달라는 요청이기 때문입니다). 알림보다 나중에 같은 카카오 로그인으로 다시 들어온 사람은 다시 연결한 것으로 보고 지우지 않습니다. 카카오의 서명은 맞지만 아무것도 지우지 않은 알림은 `webhook_skipped`(`detail`에 이유: 대상을 읽을 수 없음 `subject`, 그런 로그인이 없음 `no_account`, 나중에 다시 로그인함 `stale`·`changed`, 이미 처리함 `repeat`, 이벤트 목록이 없음 `no_events`), 서명은 맞지만 발급 시각이 받아 주는 범위(하루) 밖인 토큰은 `webhook_expired`, 서명이 틀리거나 확인할 수 없는 요청은 `webhook_rejected`, 연결 해제가 아닌 다른 종류의 알림은 `webhook_event`로 기록됩니다.
 - **무료 요금제의 한계:** Worker 호출은 하루 10만 번, D1 쓰기는 하루 10만 행입니다. 코드가 거부한 요청도 Worker 호출로는 세어지므로, 누군가 하루 종일 초당 1~2회씩 보내면 그날(UTC 자정까지) 방명록·편지·로그인이 멈출 수 있습니다. 소개 페이지는 Worker를 거치지 않아 계속 열립니다. 확실히 막으려면 Workers Paid(월 5달러)로 올립니다.
 - **기록 보기:** Workers → `wonnyoi` → Logs. 로그인 실패, 권한 거부, 횟수 초과 같은 보안 사건은 `security_event`로 남습니다. DB(`security_events` 표)에는 종류별로 1분 10건·하루 40건까지만 남기고(로그인 방식 연결·해제, 계정 삭제, 주인 지정은 항상 남김), IP는 해시로만 남고 90일 뒤 지워집니다.
 - **모르는 로그인 방식이 연결됐을 때:** 로그아웃한 뒤 다시 로그인하고(연결·해제는 로그인 후 10분 안에만 됩니다) `/account`에서 연결 날짜를 보고 해제합니다. 해제하면 그 방식으로 로그인해 둔 기기가 모두 끊기고, 하루 동안은 새 방식을 연결할 수 없습니다. 처음 가입한 방식은 해제할 수 없습니다.
@@ -159,6 +165,7 @@ node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
 | 로그인 | 카카오·구글 OAuth(state + PKCE + nonce), 고정된 리다이렉트 주소, 이 사이트 안의 경로로만 이동. 진행 상태는 암호화한 쿠키에만 두어 로그인 전에는 DB에 쓰지 않음 |
 | 세션 | `__Host-` 쿠키(HttpOnly, Secure, SameSite=Lax), DB에는 해시만, 로그인할 때마다 새로 발급, 계정당 5개까지 |
 | 계정 | 다른 로그인 방식 연결은 로그인 후 10분 안에만, 연결 해제 가능(처음 방식 제외), 연결·해제 기록 |
+| 카카오 연결 해제 알림 | 카카오의 공개키로 서명(RS256)·발급자·대상·종류(`secevent+jwt`)·발급 시각을 확인한 뒤에만 DB를 건드림. 어드민 키를 서버에 두지 않음. 브라우저가 보낸 요청은 거부. 모르는 키 번호·공개키 장애는 503으로 답해 카카오가 다시 보내게 함. 늦게 오거나 다시 온 알림은 돌아온 사람의 계정을 지우지 못함 |
 | 사칭 | 닉네임 옆 계정 표식, 주인 글에만 배지, `#`와 주인·관리자 이름은 닉네임에 불가, 편지에는 보낼 때의 이름 저장 |
 | CSRF | Origin·Sec-Fetch-Site 검사 + 세션에 묶인 토큰 헤더 + JSON 본문만 |
 | 권한 | 모든 쓰기에서 로그인과 글 주인을 SQL 조건으로 확인, 글 ID는 128비트 난수 |
