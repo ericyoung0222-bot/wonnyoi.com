@@ -109,9 +109,9 @@ node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
 
 > 이 전환은 2026-12-12에 끝났습니다. 지금 `wonnyoi.com`은 이 Worker가 내보내고, 고칠 때는 `main`에서 고쳐 `npm run deploy`로 올립니다. 이 저장소의 GitHub Pages는 꺼져 있고, 다시 켜면 안 됩니다(아래 이유). 아래는 같은 구성을 처음부터 다시 만들 때의 순서입니다.
 
-**순서를 지켜야 합니다.** `feat/guestbook`을 `main`에 합치는 것은 맨 마지막(4번 뒤)입니다. GitHub Pages가 켜진 채로 합치면 Pages가 저장소 맨 위 폴더를 그대로 내보내서, 첫 화면이 404가 되고 `src/`·`migrations/`가 사이트에 노출됩니다.
+**순서를 지켜야 합니다.** 이 코드를 `main`에 올리는 것은 맨 마지막(4번 뒤)입니다. GitHub Pages가 켜진 채로 `main`에 올리면 Pages가 저장소 맨 위 폴더를 그대로 내보내서, 첫 화면이 404가 되고 `src/`·`migrations/`가 사이트에 노출됩니다. (전환 때는 `feat/guestbook`이라는 작업 브랜치에서 진행했고, 끝난 뒤 `main`에 합치고 지웠습니다.)
 
-1. `feat/guestbook` 브랜치에서 `npm run deploy` → 오류 없이 끝나는지만 확인 (workers.dev 주소는 Access를 거치지 않아 꺼 두었으므로, 이 단계에서는 아직 접속할 주소가 없습니다)
+1. 작업 브랜치에서 `npm run deploy` → 오류 없이 끝나는지만 확인 (workers.dev 주소는 Access를 거치지 않아 꺼 두었으므로, 이 단계에서는 아직 접속할 주소가 없습니다)
    - 계정에서 Worker를 처음 올릴 때 정리 작업(cron) 등록이 오류 10063으로 실패하면, Cloudflare 대시보드의 **Workers & Pages** 화면을 한 번 연 뒤 다시 배포합니다(계정의 workers.dev 이름이 그때 만들어집니다)
 2. Cloudflare **Rules → Transform Rules → Modify Response Header**의 "Security headers" 규칙을 둘로 나눕니다. 지금 규칙은 모든 호스트에 같은 헤더를 붙이는데, Worker가 직접 붙이는 값과 다릅니다. 이 규칙은 Worker의 응답에도 적용되므로, 그대로 두면 Worker의 더 엄격한 값이 덮이거나 같은 헤더가 두 번 붙습니다(전환 뒤 6번에서 실제 응답으로 확인합니다).
    - `music.wonnyoi.com`용: 조건 `http.host eq "music.wonnyoi.com"`, 값은 지금 그대로 (곡찾기의 구글 로그인 팝업 때문에 `Cross-Origin-Opener-Policy: same-origin-allow-popups`가 필요합니다)
@@ -120,7 +120,7 @@ node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
 3. Cloudflare DNS에서 `wonnyoi.com`의 기존 CNAME 레코드(`ericyoung0222-bot.github.io`) 삭제 → 바로 이어서 `wrangler.jsonc`에 `"routes": [{ "pattern": "wonnyoi.com", "custom_domain": true }]` 추가 후 `npm run deploy`. 이 사이 잠깐은 사이트가 열리지 않습니다. (레코드를 먼저 지우지 않으면 배포가 오류 100117 "already has externally managed DNS records"로 멈춥니다.)
    - DNS의 `_github-pages-challenge-…` TXT 레코드는 지우지 않습니다. 곡찾기(`music.wonnyoi.com`)가 계속 GitHub Pages에 있어서 필요합니다.
 4. GitHub 저장소 Settings → Pages에서 Pages 끄기 (Source를 None으로)
-5. `feat/guestbook`을 `main`에 합치기
+5. 작업 브랜치를 `main`에 합치기
 6. `npm run test:live`로 확인하고, 응답 헤더를 직접 봅니다: `curl -sI https://wonnyoi.com/`, `curl -sI https://wonnyoi.com/api/config`에서 `cross-origin-opener-policy: same-origin`이 한 줄만 나오고, API 응답의 `content-security-policy`가 `default-src 'none'`으로 시작해야 합니다.
 
 ### 6. 주인 계정 표시
