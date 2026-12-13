@@ -42,6 +42,8 @@
     "WRITES_ENABLED": "true",
     "SIGNUPS_ENABLED": "true",
     "LOGINS_ENABLED": "true",
+    // 주인 계정이 사이트에 로그인해서 받은 편지를 읽는 화면(/inbox). "false"면 편지는 /admin 에서만 읽힙니다.
+    "OWNER_INBOX_ENABLED": "true",
     "GOOGLE_SCOPE": "openid",
     "KAKAO_CLIENT_ID": "ed93ab2a7875eb2b7fa50a78aa410f5b",
     "GOOGLE_CLIENT_ID": "271783105010-c69h82j7vcpnv2s94fs3c9k4mp1lsu8u.apps.googleusercontent.com",

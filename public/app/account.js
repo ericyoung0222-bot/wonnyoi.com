@@ -1,5 +1,5 @@
 // 로그인 화면과 계정 화면(닉네임 수정, 로그인 방식 연결·해제, 로그아웃, 계정 삭제).
-import { $, announceSignOut, api, confirmClick, el, errorText, fill, formatDate, loadMe, lookup, showStatus, t } from './common.js';
+import { $, announceSignOut, api, confirmClick, el, errorText, fill, formatDate, loadMe, lookup, showInboxLink, showStatus, t } from './common.js';
 import { LOGIN_ERRORS } from './messages.js';
 
 const PROVIDER_NAMES = { kakao: t('카카오', 'Kakao'), google: t('구글', 'Google') };
@@ -36,7 +36,9 @@ async function loginPage() {
   } catch (error) {
     showStatus(status, errorText(error), 'error');
   }
-  if (user) {
+  // 이미 로그인한 사람은 계정 화면으로 보냅니다. 다만 다시 로그인하다 실패해 돌아온 경우(error 값)에는
+  // 실패한 이유를 읽을 수 있게 이 화면에 둡니다.
+  if (user && !reason) {
     window.location.replace('/account');
     return;
   }
@@ -99,6 +101,7 @@ async function accountPage() {
     return;
   }
   $('panel').hidden = false;
+  showInboxLink(user);
   const nickname = $('nickname');
   nickname.value = user.nickname;
   let currentNickname = user.nickname;

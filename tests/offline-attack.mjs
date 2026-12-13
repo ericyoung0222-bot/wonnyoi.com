@@ -123,6 +123,7 @@ function makeApp(overrides = {}) {
     WRITES_ENABLED: 'true',
     SIGNUPS_ENABLED: 'true',
     LOGINS_ENABLED: 'true',
+    OWNER_INBOX_ENABLED: 'true',
     GOOGLE_SCOPE: 'openid',
     SESSION_SECRET: randomBytes(32).toString('hex'),
     LETTER_KEY: randomBytes(32).toString('base64url'),
@@ -990,6 +991,61 @@ try {
     hangUp.status === 503 && afterHangUp.status === 202 && kakaoRows(hung, 20031) === 0 && hung.provider.jwksCalls === 1 &&
       alone.status === 202 && alone.ms < 1500 && behind.status === 202 && behind.ms < 1500 && kakaoRows(slow, 20032) === 0 && kakaoRows(slow, 20034) === 0 && fetches.join() === '1,1,2,3,3,4',
     `${hungResult} | ${slowResult} | fetches=${fetches.join()}`,
+  );
+
+  // ----- 주인 계정의 받은 편지함 (/api/inbox) -----
+  // 주인 표시는 관리자 화면에서만 할 수 있으므로, 여기서는 DB에 직접 표시해 둡니다.
+  const makeOwner = (app, uid) => app.db.prepare("UPDATE users SET is_owner = 1 WHERE id = (SELECT user_id FROM identities WHERE provider = 'kakao' AND provider_uid = ?)").run(String(uid));
+  const post = makeApp();
+  const friend = await post.login({ id: 30001, nickname: '친구' }, { ip: '203.0.113.60' });
+  const sentLetter = await post.write(friend.cookies, 'POST', '/api/letters', { title: '안부', body: '편지함 비밀 본문', turnstile: 'good-token' }, '203.0.113.60');
+  const sentId = sentLetter.data?.data?.id;
+  const reader = await post.login({ id: 30002, nickname: '받는이' }, { ip: '203.0.113.61' });
+  const beforeOwner = await post.request('GET', `/api/inbox/${sentId}`, { cookies: reader.cookies, ip: '203.0.113.61' });
+  makeOwner(post, 30002);
+  const readFresh = await post.request('GET', `/api/inbox/${sentId}`, { cookies: reader.cookies, ip: '203.0.113.61' });
+  advance(3540);
+  const at59 = await post.request('GET', '/api/inbox', { cookies: reader.cookies, ip: '203.0.113.61' });
+  advance(120);
+  const at61 = [
+    await post.request('GET', '/api/inbox', { cookies: reader.cookies, ip: '203.0.113.61' }),
+    await post.request('GET', `/api/inbox/${sentId}`, { cookies: reader.cookies, ip: '203.0.113.61' }),
+    await post.write(reader.cookies, 'POST', `/api/inbox/${sentId}/read`, {}, '203.0.113.61'),
+  ];
+  const readMark = post.count('SELECT count(*) AS n FROM letters WHERE read_at IS NOT NULL');
+  // 다시 로그인하면(같은 브라우저, 같은 계정) 새 세션이 만들어져 다시 열립니다.
+  const loggedAgain = await post.login({ id: 30002, nickname: '받는이' }, { cookies: reader.cookies, ip: '203.0.113.61', query: '?next=/inbox' });
+  const afterRelogin = await post.request('GET', `/api/inbox/${sentId}`, { cookies: reader.cookies, ip: '203.0.113.61' });
+  check(
+    'OF43 받은 편지함은 주인 계정이 로그인한 지 1시간 안에만 열림: 59분에는 열리고 61분에는 닫히며(읽음 표시도 안 됨), 다시 로그인하면 편지함으로 돌아와 열림',
+    sentLetter.status === 201 && beforeOwner.status === 403 && beforeOwner.data?.error === 'forbidden' && readFresh.status === 200 && readFresh.data.data.body === '편지함 비밀 본문' && at59.status === 200 &&
+      at61.every((r) => r.status === 403 && r.data?.error === 'inbox_relogin' && !r.text.includes('비밀')) && readMark === 0 && loggedAgain.callback.location === '/inbox' && afterRelogin.status === 200,
+    `${beforeOwner.status}/${readFresh.status}/${at59.status}/${at61.map((r) => `${r.status} ${r.data?.error}`).join(',')}/read=${readMark}/${loggedAgain.callback.location}/${afterRelogin.status}`,
+  );
+
+  // 끄는 스위치: 꺼 두면 주인 계정에게도 이 길이 없는 것처럼 답하고, DB도 읽지 않습니다.
+  const inboxOff = makeApp({ OWNER_INBOX_ENABLED: 'false' });
+  const offFriend = await inboxOff.login({ id: 30011, nickname: '친구' }, { ip: '203.0.113.62' });
+  const offLetter = await inboxOff.write(offFriend.cookies, 'POST', '/api/letters', { title: '안부', body: '꺼진 편지함 비밀', turnstile: 'good-token' }, '203.0.113.62');
+  const offOwner = await inboxOff.login({ id: 30012, nickname: '받는이' }, { ip: '203.0.113.63' });
+  makeOwner(inboxOff, 30012);
+  const statementsBefore = inboxOff.statements();
+  const offReads = [
+    await inboxOff.request('GET', '/api/inbox', { cookies: offOwner.cookies, ip: '203.0.113.63' }),
+    await inboxOff.request('GET', `/api/inbox/${offLetter.data?.data?.id}`, { cookies: offOwner.cookies, ip: '203.0.113.63' }),
+    await inboxOff.request('POST', `/api/inbox/${offLetter.data?.data?.id}/read`, { cookies: offOwner.cookies, ip: '203.0.113.63', json: {} }),
+  ];
+  const statementsAfter = inboxOff.statements();
+  const offMe = await inboxOff.request('GET', '/api/me', { cookies: offOwner.cookies, ip: '203.0.113.63' });
+  // 설정값이 아예 없을 때(오타·삭제)도 닫힌 쪽으로 동작합니다.
+  const inboxUnset = makeApp({ OWNER_INBOX_ENABLED: undefined });
+  const unsetOwner = await inboxUnset.login({ id: 30021, nickname: '받는이' }, { ip: '203.0.113.64' });
+  makeOwner(inboxUnset, 30021);
+  const unsetRead = await inboxUnset.request('GET', '/api/inbox', { cookies: unsetOwner.cookies, ip: '203.0.113.64' });
+  check(
+    'OF44 OWNER_INBOX_ENABLED=false(또는 값 없음): 주인 계정에게도 편지함 주소가 없는 것처럼 404, DB를 읽지 않음. 로그인 상태와 다른 기능은 그대로',
+    offLetter.status === 201 && offReads.every((r) => r.status === 404 && !r.text.includes('비밀')) && statementsAfter === statementsBefore && offMe.data?.data?.user?.owner === true && unsetRead.status === 404,
+    `${offReads.map((r) => r.status).join(',')} sql +${statementsAfter - statementsBefore} / ${unsetRead.status}`,
   );
 } catch (error) {
   failed += 1;

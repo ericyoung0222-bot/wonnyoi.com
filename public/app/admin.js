@@ -1,6 +1,6 @@
 // 관리자 화면: 받은 편지 읽기, 방명록 숨김·삭제, 전체 편지 PDF로 내보내기, 주인 계정 표시.
 // 이 파일 자체에는 비밀이 없습니다. 모든 자료는 Cloudflare Access 토큰을 검증하는 /api/admin 에서만 나옵니다.
-import { $, api, clampBody, confirmClick, el, errorText, formatDate, formatTime, showStatus } from './common.js';
+import { $, api, clampBody, confirmClick, el, errorText, formatDate, formatTime, letterArticle, senderLine, showStatus } from './common.js';
 
 // X-Requested-With: Access 세션이 끝났을 때 로그인 화면으로 넘기지 않고 401을 받기 위한 헤더입니다.
 const ADMIN_HEADERS = { 'X-Requested-With': 'XMLHttpRequest', 'X-Admin-Request': '1' };
@@ -25,29 +25,9 @@ function button(label, className = 'btn btn--quiet') {
   return node;
 }
 
-// 보낸 사람 한 줄. 이름과 표식을 서로 다른 요소에 넣어, 닉네임 안에 '#표식'처럼 보이는 글자를 넣어도 구분됩니다.
-//  - name: 편지는 보낼 때의 닉네임, 방명록은 지금 닉네임
-//  - mark: 계정마다 고정된 표식. 같은 닉네임을 쓰는 다른 사람을 구분합니다.
-//  - 이름은 <bdi>에 넣습니다. 아랍·히브리 글자로 된 닉네임이 옆의 표식 글자 순서를 뒤섞지 못하게 합니다.
-function senderLine(name, mark, nowName, when) {
-  const line = el('p', 'entry__time');
-  line.append(el('bdi', 'entry__sender', name), el('span', 'entry__mark', ` #${mark}`));
-  if (nowName && nowName !== name) line.append(el('span', '', ' (지금 닉네임: '), el('bdi', '', nowName), el('span', '', ')'));
-  line.append(el('span', '', ` · ${when}`));
-  return line;
-}
-
 /* ---------- 받은 편지 ---------- */
 
-function letterArticle(letter) {
-  const fragment = document.createDocumentFragment();
-  fragment.append(el('h2', 'card__name', letter.title));
-  fragment.append(senderLine(letter.senderName, letter.sender, letter.nickname, formatTime(letter.createdAt)));
-  // 편지 내용은 글자로만 넣습니다. 풀 수 없는 편지는 그 사실만 적습니다.
-  if (letter.body === null) fragment.append(el('p', 'entry__note', errorText({ code: 'unreadable' }).ko));
-  else fragment.append(el('p', 'letter__body', letter.body));
-  return fragment;
-}
+// 보낸 사람 한 줄(senderLine)과 편지 한 통(letterArticle)은 common.js 에 있습니다(주인 계정의 편지함과 함께 씀).
 
 async function openLetter(item, row) {
   try {

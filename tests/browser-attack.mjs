@@ -178,6 +178,66 @@ try {
   errors.length = errorsBeforeAdmin;
   check('M13 일반 로그인 브라우저는 관리자 화면 접근 불가', (await page.locator('[data-js="letter-list"]').count()) === 0);
 
+  // 받은 편지함(/inbox): 주인으로 표시된 계정이 방금 로그인했을 때만 편지가 보임
+  await page.goto(`${BASE}/inbox`, { waitUntil: 'load' });
+  await page.waitForFunction(() => !document.querySelector('[data-js="status"]').hidden, null, { timeout: 10000 }).catch(() => {});
+  const plainView = await page.evaluate(() => ({
+    status: document.querySelector('[data-js="status"]').textContent,
+    rows: document.querySelectorAll('[data-js="list"] .entry').length,
+    link: document.querySelectorAll('[data-js="inbox-link"]').length,
+    panelHidden: document.querySelector('[data-js="panel"]').hidden,
+  }));
+  check('IB6 주인이 아닌 계정에게는 받은 편지함 화면에 편지도 메뉴도 보이지 않음', plainView.status.includes('주인만') && plainView.rows === 0 && plainView.link === 0 && plainView.panelHidden === true, JSON.stringify(plainView));
+
+  // 이 계정(편지를 보낸 계정)을 주인으로 표시한 뒤 다시 엽니다.
+  sql('UPDATE users SET is_owner = 1 WHERE id = (SELECT user_id FROM letters LIMIT 1)');
+  await page.goto(`${BASE}/inbox`, { waitUntil: 'load' });
+  await page.locator('[data-js="list"] .entry').first().waitFor({ state: 'visible', timeout: 15000 }).catch(() => {});
+  await page.locator('[data-js="list"] .entry button').click();
+  await page.waitForFunction(() => !document.querySelector('[data-js="reader"]').hidden, null, { timeout: 10000 }).catch(() => {});
+  const ownerView = await page.evaluate(() => {
+    const node = document.querySelector('[data-js="reader"]');
+    return {
+      rows: document.querySelectorAll('[data-js="list"] .entry').length,
+      link: document.querySelector('[data-js="inbox-link"]')?.getAttribute('href') ?? null,
+      title: node.querySelector('.card__name')?.textContent ?? '',
+      body: node.querySelector('.letter__body')?.textContent ?? '',
+      bad: document.querySelectorAll('main script, main img, main svg, main b').length,
+      pwn: window.__pwn ?? null,
+    };
+  });
+  check(
+    'IB7 주인 계정으로는 메뉴에 받은 편지가 생기고, 스크립트가 든 편지를 열어도 글자로만 보임',
+    ownerView.rows === 1 && ownerView.link === '/inbox' && ownerView.title === XSS_TITLE && ownerView.body === `편지 본문 ${XSS_BODY}` && ownerView.bad === 0 && ownerView.pwn === null,
+    JSON.stringify(ownerView),
+  );
+
+  // 로그인한 지 1시간이 되면: 누르지 않아도 화면이 스스로 편지를 비우고 다시 로그인하라고 안내하며, 다시 로그인하면 편지함으로 돌아옴
+  // (세션을 "1시간까지 5초쯤 남은" 상태로 돌려놓고 편지함을 다시 연 뒤, 아무것도 누르지 않고 기다립니다.)
+  sql('UPDATE sessions SET created_at = created_at - 3595');
+  const errorsBeforeStale = errors.length;
+  await page.goto(`${BASE}/inbox`, { waitUntil: 'load' });
+  await page.waitForFunction(() => !document.querySelector('[data-js="relogin"]').hidden, null, { timeout: 20000 }).catch(() => {});
+  // 거부(403)는 기대한 결과이므로 이때 생긴 콘솔 오류는 세지 않습니다.
+  errors.length = errorsBeforeStale;
+  const staleView = await page.evaluate(() => ({
+    relogin: !document.querySelector('[data-js="relogin"]').hidden,
+    rows: document.querySelectorAll('[data-js="list"] .entry').length,
+    reader: document.querySelector('[data-js="reader"]').textContent,
+    links: [...document.querySelectorAll('[data-js="relogin-buttons"] a')].map((a) => a.getAttribute('href')),
+  }));
+  mock.nextUser.kakao = { id: 3000000 + (RUN % 1000000), nickname: XSS_NICK };
+  await page.locator('[data-js="relogin-buttons"] a').first().click().catch(() => {});
+  await page.locator('[data-js="list"] .entry').first().waitFor({ state: 'visible', timeout: 15000 }).catch(() => {});
+  const backView = { url: page.url(), rows: await page.locator('[data-js="list"] .entry').count() };
+  // 뒤의 검사(주인만 쓸 수 있는 닉네임 거부 등)는 보통 계정을 전제로 하므로 주인 표시를 되돌립니다.
+  sql('UPDATE users SET is_owner = 0');
+  check(
+    'IB8 로그인한 지 1시간이 되면 누르지 않아도 화면의 편지를 비우고 다시 로그인을 안내, 다시 로그인하면 편지함으로 돌아옴',
+    staleView.relogin && staleView.rows === 0 && staleView.reader === '' && staleView.links.join() === '/api/auth/kakao/start?next=/inbox' && backView.url === `${BASE}/inbox` && backView.rows === 1,
+    JSON.stringify({ staleView, backView }),
+  );
+
   // 계정: 닉네임 변경 → 로그아웃
   await page.goto(`${BASE}/account`, { waitUntil: 'load' });
   await page.locator('[data-js="panel"]').first().waitFor({ state: 'visible', timeout: 15000 }).catch(() => {});

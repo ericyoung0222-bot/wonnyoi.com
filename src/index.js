@@ -11,6 +11,13 @@ const ADMIN_PAGE_SIZE = 50;
 // 한 글이 화면을 차지할 수 있는 줄 수.
 const GUESTBOOK_LINES = 15;
 const LETTER_LINES = 100;
+// 주인 계정이 사이트 안에서 받은 편지를 볼 수 있는 시간: 로그인한 뒤 1시간.
+// 세션은 30일 가지만, 편지는 방금 로그인한 세션에서만 열립니다. 지나면 다시 로그인하면 됩니다.
+// 막는 것: 이 사이트의 세션만 남아 있는 경우(오래전에 빼낸 세션 쿠키, 카카오·구글에서는 로그아웃했지만
+//          이 사이트에는 로그인이 남은 브라우저).
+// 막지 못하는 것: 그 브라우저에 카카오·구글 로그인까지 남아 있는 경우. 다시 로그인이 비밀번호 없이 끝나므로
+//          편지가 열립니다(그 사람은 이미 그 카카오·구글 계정을 쓸 수 있는 상태입니다).
+const INBOX_FRESH = 3600;
 
 /* ---------- 공통 검사 ---------- */
 
@@ -115,6 +122,8 @@ async function getMe(env, request) {
     data: {
       user: {
         nickname: session.nickname,
+        // 주인 계정인지(받은 편지함 메뉴를 보여 줄지 정하는 데만 씁니다. 편지를 내줄지는 서버가 요청마다 다시 확인합니다).
+        owner: session.isOwner,
         providers: rows.map((row) => row.provider),
         // 처음 가입한 방식(첫 줄)은 해제할 수 없습니다.
         linked: rows.map((row, index) => ({ provider: row.provider, linkedAt: row.linkedAt, removable: index > 0 })),
@@ -334,7 +343,9 @@ const letterAad = (id, userId, openAt) => `${id}:${userId}:${openAt ?? 0}`;
 
 // 관리자에게 보여 주는 보낸 사람: 보낼 때의 닉네임(senderName), 지금 닉네임(nickname),
 // 계정마다 고정된 표식(sender). 닉네임은 누구나 같은 이름으로 정할 수 있어서 표식으로 구분합니다.
-async function adminListLetters(env, url) {
+const adminListLetters = async (env, url) => json(env, { ok: true, data: await listLetters(env, url) });
+
+async function listLetters(env, url) {
   const cursor = parseCursor(url.searchParams.get('cursor'));
   const rows = await env.DB.prepare(
     'SELECT l.id, l.title, l.created_at AS createdAt, l.open_at AS openAt, l.read_at AS readAt, ' +
@@ -345,13 +356,10 @@ async function adminListLetters(env, url) {
   )
     .bind(...olderThan(cursor), ADMIN_PAGE_SIZE + 1)
     .all();
-  return json(env, {
-    ok: true,
-    data: {
-      items: rows.results.slice(0, ADMIN_PAGE_SIZE).map((row) => ({ ...row, sealed: isSealed(row) })),
-      nextCursor: nextCursorOf(rows.results, ADMIN_PAGE_SIZE),
-    },
-  });
+  return {
+    items: rows.results.slice(0, ADMIN_PAGE_SIZE).map((row) => ({ ...row, sealed: isSealed(row) })),
+    nextCursor: nextCursorOf(rows.results, ADMIN_PAGE_SIZE),
+  };
 }
 
 async function loadLetter(env, id) {
@@ -475,6 +483,37 @@ async function adminSetOwner(env, ctx, request, ip) {
   return json(env, { ok: true, data: { owner: { nickname: session.nickname } } });
 }
 
+/* ---------- 주인 계정의 받은 편지함 (사이트 로그인으로 읽기) ---------- */
+
+// 주인으로 표시된 계정으로, 방금(1시간 안에) 로그인한 세션에서만 통과합니다.
+// 관리자 화면(/admin)과 달리 숨김·삭제·내보내기·주인 지정은 할 수 없고, 편지를 읽는 것만 됩니다.
+async function requireOwner(env, ctx, request, ip, { write }) {
+  const session = await requireUser(env, ctx, request, ip, { write });
+  if (!session.isOwner) {
+    logEvent(env, ctx, 'forbidden', { ip, userId: session.userId, detail: 'inbox' });
+    throw forbidden();
+  }
+  if (now() - session.createdAt > INBOX_FRESH) throw new HttpError(403, 'inbox_relogin');
+  return session;
+}
+
+async function handleInbox(env, ctx, request, ip, method, parts, url) {
+  // 끄는 스위치: "true"가 아니면 이 길 자체가 없는 것처럼 답합니다(편지는 /admin에서만 읽게 됨).
+  if (env.OWNER_INBOX_ENABLED !== 'true') throw notFound();
+  const [id, action] = parts;
+  if (parts.length > 2 || (id !== undefined && !isId(id))) throw notFound();
+  const reading = method === 'GET' && action === undefined;
+  const marking = method === 'POST' && id !== undefined && action === 'read';
+  if (!reading && !marking) throw notFound();
+  const session = await requireOwner(env, ctx, request, ip, { write: marking });
+  if (marking) return adminMarkRead(env, id);
+  // 개봉일 전의 편지는 여기서도 제목만 나가고 본문은 나가지 않습니다(adminReadLetter가 막음).
+  if (id !== undefined) return adminReadLetter(env, id);
+  // freshFor: 이 세션으로 편지함이 열려 있는 남은 시간(초). 화면은 이 시간이 지나면 띄워 둔 편지를 스스로 비웁니다.
+  const freshFor = Math.max(0, INBOX_FRESH - (now() - session.createdAt));
+  return json(env, { ok: true, data: { ...(await listLetters(env, url)), freshFor } });
+}
+
 async function handleAdminApi(env, ctx, request, ip, method, parts, url) {
   const write = method !== 'GET';
   await adminGuard(env, ctx, request, ip, write);
@@ -533,6 +572,7 @@ async function handleApi(request, env, ctx, url) {
   const route = `${method} ${parts.length}`;
 
   if (a === 'admin') return handleAdminApi(env, ctx, request, ip, method, parts.slice(1), url);
+  if (a === 'inbox') return handleInbox(env, ctx, request, ip, method, parts.slice(1), url);
 
   if (a === 'config' && route === 'GET 1') {
     return json(env, {
