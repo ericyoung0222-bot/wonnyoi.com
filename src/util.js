@@ -153,9 +153,10 @@ export function hasForbiddenChar(text) {
   }
   return false;
 }
-// 글자 위에 겹쳐 쌓이는 결합 문자가 3개 이상 이어지면 받지 않습니다(옆 글을 덮는 장난 방지).
+// 글자 위에 겹쳐 쌓이는 결합 문자가 7개 이상 이어지면 받지 않습니다(수십 겹을 쌓아 옆 글을 덮는 장난 방지).
+// 6개까지는 받습니다: 눈물 맺힌 얼굴 같은 흔한 이모티콘이 글자 하나에 기호를 3~4개 겹쳐 씁니다.
 // 보이지 않는 서식 문자를 사이에 끼워 피하지 못하게, 서식 문자를 뺀 글자로 검사합니다.
-const STACKED_MARKS = /\p{M}{3,}/u;
+const STACKED_MARKS = /\p{M}{7,}/u;
 const FORMAT_CHARS = /\p{Cf}/gu;
 // 눈에 보이는 글자(문자·숫자·문장 부호·기호)가 하나는 있어야 합니다.
 const VISIBLE_CHAR = /[\p{L}\p{N}\p{P}\p{S}]/u;
@@ -165,12 +166,39 @@ export function isCleanText(text) {
   return !hasForbiddenChar(text) && !STACKED_MARKS.test(text.replace(FORMAT_CHARS, '')) && VISIBLE_CHAR.test(text);
 }
 
+// 쓰는 사람이 넣은 줄도 모르는 글자는 거절하지 않고 조용히 걸러 냅니다. 메신저·SNS·웹페이지에서 복사한 글에
+// 흔히 섞여 있고, 빼고 저장하면 해가 없습니다(저장되는 글에는 여전히 보이지 않는 글자가 없습니다).
+const charClass = (ranges) => `[${ranges.map(([from, to]) => `\\u{${from.toString(16)}}-\\u{${to.toString(16)}}`).join('')}]`;
+// 빈칸처럼 보이는 글자(한글 채움 문자, 점자 빈칸)는 보통 빈칸으로 바꿉니다.
+const BLANK_LOOKING = new RegExp(charClass([[0x115f, 0x1160], [0x2800, 0x2800], [0x3164, 0x3164], [0xffa0, 0xffa0]]), 'gu');
+// 폭이 없는 글자(폭 없는 공백, 부드러운 하이픈, 글자 방향 표시, 태그 문자 등)는 없앱니다.
+const ZERO_WIDTH = new RegExp(
+  charClass([
+    [0xad, 0xad], [0x61c, 0x61c], [0x17b4, 0x17b5], [0x180e, 0x180e], [0x200b, 0x200c], [0x200e, 0x200f],
+    [0x202a, 0x202e], [0x2060, 0x206f], [0xfeff, 0xfeff], [0xfff9, 0xfffc], [0x1d159, 0x1d159], [0xe0000, 0xe0fff],
+  ]),
+  'gu',
+);
+// 지역 깃발 이모지(잉글랜드·스코틀랜드·웨일스 등)는 검은 깃발 뒤에 태그 문자를 붙여 만듭니다. 이 모양일 때만 태그 문자를 둡니다.
+const TAG_FLAG = /(\u{1F3F4}[\u{E0030}-\u{E0039}\u{E0061}-\u{E007A}]{1,6}\u{E007F})/u;
+
+// 깃발 이모지는 그대로 두고, 그 밖의 보이지 않는 글자를 걸러 냅니다.
+function dropInvisible(text) {
+  return text
+    .split(TAG_FLAG)
+    .map((part, index) => (index % 2 === 1 ? part : part.replace(BLANK_LOOKING, ' ').replace(ZERO_WIDTH, '')))
+    .join('');
+}
+// 검사할 때는 깃발 이모지를 태그 문자가 없는 깃발 하나로 봅니다.
+const withoutFlagTags = (text) => text.split(TAG_FLAG).filter((_, index) => index % 2 === 0).join('\u{1F3F4}');
+
 // 허용한 필드 하나를 글자로 읽습니다. 다른 필드는 아예 보지 않습니다.
-export function readText(source, field, { min = 1, max, multiline = false, maxLines = 0 }) {
+// strict: 보이지 않는 글자를 걸러 내지 않고, 하나라도 있으면 거절합니다(닉네임용. 이름은 조용히 바꾸지 않습니다).
+export function readText(source, field, { min = 1, max, multiline = false, maxLines = 0, strict = false }) {
   const raw = Object.prototype.hasOwnProperty.call(source, field) ? source[field] : undefined;
   if (typeof raw !== 'string') throw invalid();
   if (raw.length > max * 4 + 64) throw invalid();
-  let text = raw.normalize('NFC').replace(/\r\n?/g, '\n');
+  let text = (strict ? raw : dropInvisible(raw)).normalize('NFC').replace(/\r\n?/g, '\n');
   if (multiline) {
     // 줄마다 양끝 공백을 없앤 뒤 빈 줄은 한 줄까지만 남깁니다(공백만 있는 줄도 빈 줄로 봅니다).
     text = text.split('\n').map((line) => line.replace(/\s+/g, ' ').trim()).join('\n').replace(/\n{3,}/g, '\n\n');
@@ -178,7 +206,13 @@ export function readText(source, field, { min = 1, max, multiline = false, maxLi
     text = text.replace(/\s+/g, ' ');
   }
   text = text.trim();
-  if (!isCleanText(text)) throw invalid();
+  // 걸러 낸 뒤에도 받을 수 없는 글자(여러 겹 쌓은 글자, 제어 문자, 깨진 글자)가 남으면 이유를 따로 알려 줍니다.
+  // "글자 수" 문구만으로는 쓰는 사람이 무엇을 고쳐야 할지 알 수 없습니다.
+  if (strict) {
+    if (!isCleanText(text)) throw invalid();
+  } else if (!isCleanText(withoutFlagTags(text))) {
+    throw VISIBLE_CHAR.test(text) ? new HttpError(400, 'bad_chars') : invalid();
+  }
   const length = [...text].length;
   if (length < min || length > max) throw invalid();
   // 한 글자씩 줄을 바꿔 화면을 길게 차지하는 글을 막습니다.
@@ -220,7 +254,7 @@ export function isValidNickname(text, { owner = false } = {}) {
 }
 
 export function readNickname(source, field, options) {
-  const text = readText(source, field, { min: 1, max: 20 });
+  const text = readText(source, field, { min: 1, max: 20, strict: true });
   if (!isValidNickname(text, options)) throw new HttpError(400, 'nickname');
   return text;
 }

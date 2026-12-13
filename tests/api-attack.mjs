@@ -347,7 +347,7 @@ async function localChecks() {
   const cookieLine = a.callback.headers.getSetCookie().find((line) => line.startsWith('sid=')) || '';
   check('L5 세션 쿠키 속성 (HttpOnly, SameSite=Lax, Path=/)', /HttpOnly/i.test(cookieLine) && /SameSite=Lax/i.test(cookieLine) && /Path=\//.test(cookieLine), cookieLine.replace(/sid=[^;]+/, 'sid=…'));
   const meA = await call('GET', '/api/me', { jar: a.jar });
-  check('L6 내 정보: 닉네임과 로그인 방식만', meA.data?.data?.user?.nickname === '원영친구<b>A</b>' && Object.keys(meA.data.data.user).sort().join() === 'linked,nickname,providers' && Object.keys(meA.data.data.user.linked[0]).sort().join() === 'linkedAt,provider,removable', JSON.stringify(meA.data));
+  check('L6 내 정보: 닉네임, 로그인 방식, 주인 계정인지(보통 계정은 false)만', meA.data?.data?.user?.nickname === '원영친구<b>A</b>' && Object.keys(meA.data.data.user).sort().join() === 'linked,nickname,owner,providers' && meA.data.data.user.owner === false && Object.keys(meA.data.data.user.linked[0]).sort().join() === 'linkedAt,provider,removable', JSON.stringify(meA.data));
   const startCookie = a.start.headers.getSetCookie().find((line) => line.startsWith('oauth=')) || '';
   const startState = new URL(a.start.location).searchParams.get('state');
   check('L9 로그인 진행 쿠키는 암호화돼 있어 state·PKCE 값이 보이지 않음', /^oauth=v1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+;/.test(startCookie) && !startCookie.includes(startState) && /HttpOnly/i.test(startCookie), startCookie.slice(0, 40));
@@ -471,7 +471,8 @@ async function localChecks() {
     { body: ['a'], turnstile: 'good-token' },
     { body: { toString: 'x' }, turnstile: 'good-token' },
     { body: 'a\u0000b', turnstile: 'good-token' },
-    { body: 'abc‮dcba', turnstile: 'good-token' },
+    // 글자 방향을 뒤집는 문자만 있는 글(걸러 내면 빈 글). 다른 글자와 섞인 경우는 V10에서 봅니다.
+    { body: '\u202e \u200b', turnstile: 'good-token' },
     { turnstile: 'good-token' },
   ];
   const invalidResults = [];
@@ -633,7 +634,7 @@ async function localChecks() {
   const padded = await write(jar, 'PATCH', `/api/guestbook/${post2.data.data.id}`, { body: `위${'\n \n'.repeat(40)}아래` });
   const paddedBody = (await call('GET', '/api/guestbook', { jar })).data.data.items.find((item) => item.id === post2.data.data.id)?.body;
   check('V3 공백을 끼운 빈 줄 수십 개는 한 줄로 줄어듦', padded.status === 200 && paddedBody === '위\n\n아래', JSON.stringify(paddedBody));
-  const sneaky = [cp(0x3164), cp(0x200b, 0x200b), `a${cp(0x301, 0x301, 0x301, 0x301)}`, cp(0x115f, 0x1160), `관리자${cp(0x202e)}`];
+  const sneaky = [cp(0x3164), cp(0x200b, 0x200b), `a${cp(0x301, 0x301, 0x301, 0x301, 0x301, 0x301, 0x301, 0x301)}`, cp(0x115f, 0x1160), `관리자${cp(0x202e)}`];
   const sneakyResults = [];
   for (const nickname of sneaky) sneakyResults.push((await write(jar, 'PATCH', '/api/me', { nickname })).status);
   check('V4 보이지 않는 글자뿐인 닉네임·겹쳐 쌓는 결합 문자 거부', sneakyResults.every((s) => s === 400), sneakyResults.join(','));
@@ -860,11 +861,129 @@ async function localChecks() {
     `${ownerNoLogin.status}/${ownerByUser.status}/${reservedBefore.status}/${ownerSet.status}/${reservedAfter.status}`,
   );
 
+  // ----- 주인 계정의 받은 편지함(/api/inbox): 주인으로 표시된 계정이, 방금 로그인한 세션으로만 읽음 -----
+  // 이 시점에 c가 주인이고, hashNick은 로그인한 보통 계정입니다.
+  await resetLimits();
+  const inboxSecret = `편지함 비밀 ${RUN}`;
+  const inboxOpen = await write(hashNick.jar, 'POST', '/api/letters', { title: `편지함 ${RUN}`, body: `${inboxSecret} <img src=x onerror=alert(1)>`, turnstile: 'good-token' });
+  const inboxSealed = await write(hashNick.jar, 'POST', '/api/letters', { title: `편지함 봉인 ${RUN}`, body: `${inboxSecret} 봉인`, openAt: tomorrow, turnstile: 'good-token' });
+  const inboxId = inboxOpen.data?.data?.id;
+  const inboxSealedId = inboxSealed.data?.data?.id;
+  const inboxDenied = () => scalar("SELECT count(*) AS n FROM security_events WHERE type = 'forbidden' AND detail = 'inbox'");
+  const deniedBefore = inboxDenied();
+  const strangers = [
+    await call('GET', '/api/inbox'),
+    await call('GET', `/api/inbox/${inboxId}`),
+    await call('POST', `/api/inbox/${inboxId}/read`, { json: {} }),
+    await call('GET', '/api/inbox', { jar: hashNick.jar }),
+    await call('GET', `/api/inbox/${inboxId}`, { jar: hashNick.jar }),
+    await write(hashNick.jar, 'POST', `/api/inbox/${inboxId}/read`, {}),
+    // 주인인 척하는 값을 요청에 실어 보내도 소용없음
+    await call('GET', '/api/inbox?owner=1&is_owner=1', { jar: hashNick.jar, headers: { 'x-owner': '1', 'x-admin-request': '1', 'cf-access-jwt-assertion': 'not.a.jwt' } }),
+  ];
+  const meFlags = [(await call('GET', '/api/me', { jar: c.jar })).data.data.user.owner, (await call('GET', '/api/me', { jar: hashNick.jar })).data.data.user.owner];
+  check(
+    'IB1 받은 편지함은 로그인하지 않았거나 주인이 아닌 계정에게 열리지 않고(401·403), 본문이 새지 않으며, 시도가 기록됨',
+    strangers.slice(0, 3).every((r) => r.status === 401) && strangers.slice(3).every((r) => r.status === 403 && r.data?.error === 'forbidden') && strangers.every((r) => !r.text.includes('편지함')) &&
+      inboxDenied() > deniedBefore && meFlags[0] === true && meFlags[1] === false,
+    `${strangers.map((r) => r.status).join(',')} / 기록 ${deniedBefore}->${inboxDenied()} / owner=${meFlags.join()}`,
+  );
+
+  const inboxList = await call('GET', '/api/inbox', { jar: c.jar });
+  const inboxItems = inboxList.data?.data?.items ?? [];
+  const listedOpen = inboxItems.find((item) => item.id === inboxId);
+  const listedSealed = inboxItems.find((item) => item.id === inboxSealedId);
+  const inboxRead = await call('GET', `/api/inbox/${inboxId}`, { jar: c.jar });
+  const inboxReadSealed = await call('GET', `/api/inbox/${inboxSealedId}`, { jar: c.jar });
+  const markNoToken = await call('POST', `/api/inbox/${inboxId}/read`, { jar: c.jar, json: {} });
+  const markCross = await call('POST', `/api/inbox/${inboxId}/read`, { jar: c.jar, json: {}, origin: 'https://evil.example', headers: { 'x-csrf-token': await csrfOf(c.jar) } });
+  const markSealedInbox = await write(c.jar, 'POST', `/api/inbox/${inboxSealedId}/read`, {});
+  const unreadStill = (await call('GET', '/api/inbox', { jar: c.jar })).data.data.items.find((item) => item.id === inboxId)?.readAt;
+  const markOk = await write(c.jar, 'POST', `/api/inbox/${inboxId}/read`, {});
+  const readNow = (await call('GET', '/api/inbox', { jar: c.jar })).data.data.items.find((item) => item.id === inboxId)?.readAt;
+  check(
+    'IB2 주인 계정은 편지 목록과 본문을 읽고, 봉인된 편지는 제목만 보이며, 읽음 표시는 이 사이트의 화면에서 보낸 요청만 받음',
+    inboxList.status === 200 && inboxList.data.data.freshFor > 3000 && inboxList.data.data.freshFor <= 3600 && listedOpen?.sealed === false && listedSealed?.sealed === true && !inboxList.text.includes(inboxSecret) &&
+      inboxRead.status === 200 && inboxRead.data.data.body.startsWith(inboxSecret) && inboxRead.headers.get('cache-control') === 'no-store' &&
+      inboxReadSealed.status === 403 && inboxReadSealed.data.error === 'sealed' && !inboxReadSealed.text.includes(inboxSecret) && markSealedInbox.status === 403 &&
+      markNoToken.status === 403 && markCross.status === 403 && unreadStill === null && markOk.status === 200 && typeof readNow === 'number',
+    `${inboxList.status}/${inboxRead.status}/${inboxReadSealed.status} mark ${markNoToken.status}/${markCross.status}/${markSealedInbox.status}/${markOk.status} readAt ${unreadStill}->${readNow} cache=${inboxRead.headers.get('cache-control')}`,
+  );
+
+  // 편지함으로는 읽기만 됩니다: 내보내기·지우기·숨기기·주인 지정 같은 관리자 기능은 이 길에 없습니다.
+  const inboxShapes = [
+    await call('GET', '/api/inbox/export', { jar: c.jar }),
+    await call('GET', `/api/inbox/${inboxId}/read`, { jar: c.jar }),
+    await call('GET', `/api/inbox/${inboxId}/export`, { jar: c.jar }),
+    await write(c.jar, 'DELETE', `/api/inbox/${inboxId}`),
+    await write(c.jar, 'PATCH', `/api/inbox/${inboxId}`, { body: 'x' }),
+    await write(c.jar, 'POST', '/api/inbox', {}),
+    await write(c.jar, 'POST', `/api/inbox/${inboxId}/hide`, { hidden: true }),
+    await call('GET', "/api/inbox/x' OR '1'='1", { jar: c.jar }),
+    await call('GET', `/api/inbox/${inboxId}/read/extra`, { jar: c.jar }),
+    await call('GET', '/api/admin/letters', { jar: c.jar }),
+    await call('GET', '/api/admin/letters/export', { jar: c.jar }),
+    await write(c.jar, 'POST', '/api/admin/owner', {}, { 'x-admin-request': '1' }),
+  ];
+  check(
+    'IB3 편지함 주소로는 읽기만 됨: 없는 동작·관리자 API는 주인 계정에게도 열리지 않음',
+    inboxShapes.slice(0, 9).every((r) => r.status === 404) && inboxShapes.slice(9).every((r) => r.status === 403) && inboxShapes.every((r) => !r.text.includes(inboxSecret) && !leaks(r.text)),
+    inboxShapes.map((r) => r.status).join(','),
+  );
+
+  // 로그인한 지 1시간이 넘은 세션으로는 주인 계정이어도 열리지 않음(세션의 로그인 시각을 1시간 2분 전으로 돌려 확인)
+  sql('UPDATE sessions SET created_at = created_at - 3720 WHERE user_id IN (SELECT id FROM users WHERE is_owner = 1)');
+  const staleReads = [
+    await call('GET', '/api/inbox', { jar: c.jar }),
+    await call('GET', `/api/inbox/${inboxId}`, { jar: c.jar }),
+    await write(c.jar, 'POST', `/api/inbox/${inboxId}/read`, {}),
+  ];
+  const staleMe = await call('GET', '/api/me', { jar: c.jar });
+  sql('UPDATE sessions SET created_at = created_at + 3720 WHERE user_id IN (SELECT id FROM users WHERE is_owner = 1)');
+  const freshAgain = await call('GET', `/api/inbox/${inboxId}`, { jar: c.jar });
+  check(
+    'IB4 로그인한 지 1시간이 지난 세션으로는 주인 계정이어도 편지가 열리지 않음 (사이트의 다른 기능은 그대로)',
+    staleReads.every((r) => r.status === 403 && r.data?.error === 'inbox_relogin' && !r.text.includes('편지함')) && staleMe.status === 200 && staleMe.data.data.user !== null && freshAgain.status === 200,
+    `${staleReads.map((r) => `${r.status} ${r.data?.error}`).join(', ')} / me ${staleMe.status} / ${freshAgain.status}`,
+  );
+
+  // 거절 이유: 보이지 않는 글자가 섞인 글은 "쓸 수 없는 글자"로, 길이 초과는 "글자 수"로 따로 알려 줌. 보통 기호·이모지는 통과
+  // (2026-12-13 변경) 복사해 붙인 글에 섞인 보이지 않는 글자는 거절하지 않고 걸러 낸 뒤 받습니다.
+  // 기호를 3~4겹 쓴 이모티콘과 지역 깃발도 받습니다. 7겹 넘게 쌓은 글과 제어 문자는 여전히 거절합니다.
+  await resetLimits();
+  const tearFace = `(${cp(0xb4, 0x2022, 0x325, 0x325, 0x325, 0x3c9, 0x2022, 0x325, 0x325, 0x325)})`;
+  const cryFace = `( ${cp(0x2c3, 0x323, 0x323, 0x325, 0x1dc4, 0x2313, 0x2c2, 0x323, 0x323, 0x325, 0x1dc5)} )`;
+  const englandFlag = cp(0x1f3f4, 0xe0067, 0xe0062, 0xe0065, 0xe006e, 0xe0067, 0xe007f);
+  const pastedText = await write(c.jar, 'POST', '/api/guestbook', { body: `붙여${cp(0x200b)} 넣은${cp(0xad, 0x200e, 0x202e)} 글${cp(0x3164)}빈칸${cp(0xe0041)} ${englandFlag} ${tearFace} ${cryFace}`, turnstile: 'good-token' });
+  const pastedStored = (await call('GET', '/api/guestbook', { jar: c.jar })).data.data.items.find((item) => item.id === pastedText.data?.data?.id)?.body;
+  const pastedExpected = `붙여 넣은 글 빈칸 ${englandFlag} ${tearFace} ${cryFace}`.normalize('NFC');
+  if (pastedText.data?.data?.id) await write(c.jar, 'DELETE', `/api/guestbook/${pastedText.data.data.id}`);
+  const stackedText = await write(c.jar, 'POST', '/api/guestbook', { body: `장식 a${cp(0x301, 0x301, 0x301, 0x301, 0x301, 0x301, 0x301, 0x301)} 글`, turnstile: 'good-token' });
+  const controlText = await write(c.jar, 'POST', '/api/guestbook', { body: `제어${cp(0x01)}문자`, turnstile: 'good-token' });
+  const longText = await write(c.jar, 'POST', '/api/guestbook', { body: '가'.repeat(301), turnstile: 'good-token' });
+  const blankText = await write(c.jar, 'POST', '/api/guestbook', { body: ` ${cp(0x200b, 0x3164)} `, turnstile: 'good-token' });
+  const symbolText = await write(c.jar, 'POST', '/api/guestbook', { body: `화이팅 ♡★→ ㅋㅋ ^^ ~!? ${cp(0x1fae1)}${cp(0x2764, 0xfe0f)}${cp(0x1f1f0, 0x1f1f7)}${cp(0x1f44d, 0x1f3fd)}`, turnstile: 'good-token' });
+  if (symbolText.data?.data?.id) await write(c.jar, 'DELETE', `/api/guestbook/${symbolText.data.data.id}`);
+  check(
+    'V10 복사해 붙인 글의 보이지 않는 글자는 걸러 내고 받음(이모티콘·지역 깃발 포함). 7겹 넘게 쌓은 글·제어 문자는 bad_chars, 길이 초과·빈 글은 invalid',
+    pastedText.status === 201 && pastedStored === pastedExpected && stackedText.status === 400 && stackedText.data.error === 'bad_chars' && controlText.status === 400 && controlText.data.error === 'bad_chars' &&
+      longText.status === 400 && longText.data.error === 'invalid' && blankText.status === 400 && blankText.data.error === 'invalid' && symbolText.status === 201,
+    `${pastedText.status} ${JSON.stringify(pastedStored)} / ${stackedText.data?.error}/${controlText.data?.error}/${longText.data?.error}/${blankText.data?.error}/${symbolText.status}`,
+  );
+
   // 주인 표시를 다른 계정으로 옮기면, 전 주인 계정은 주인 이름을 계속 쓰지 못함
   const ownerMoved = await call('POST', '/api/admin/owner', { jar: hashNick.jar, headers: ownerHeaders, json: {} });
   const formerOwner = (await call('GET', '/api/me', { jar: c.jar })).data.data.user;
   const movedItems = (await call('GET', '/api/guestbook')).data.data.items;
   check('M19 주인 표시를 옮기면 전 주인 계정의 주인 이름이 기본 이름으로 돌아가고 배지도 사라짐', ownerMoved.status === 200 && formerOwner.nickname === '방문자' && movedItems.find((item) => item.id === cPost.data?.data?.id)?.owner === false, `${ownerMoved.status} ${formerOwner.nickname}`);
+  // 주인 표시가 옮겨지면 편지함도 같은 순간에 따라 옮겨짐(전 주인의 열려 있던 세션으로는 더 읽을 수 없음)
+  const formerInbox = [await call('GET', '/api/inbox', { jar: c.jar }), await call('GET', `/api/inbox/${inboxId}`, { jar: c.jar })];
+  const newInbox = await call('GET', `/api/inbox/${inboxId}`, { jar: hashNick.jar });
+  check(
+    'IB5 주인 표시를 옮기면 전 주인 계정의 세션으로는 편지함이 바로 닫히고, 새 주인 계정에게 열림',
+    formerInbox.every((r) => r.status === 403 && !r.text.includes('편지함')) && formerOwner.owner === false && newInbox.status === 200 && newInbox.data.data.body.startsWith(inboxSecret),
+    `${formerInbox.map((r) => r.status).join(',')} / ${newInbox.status}`,
+  );
 
   // ----- 2차 재공격: 다른 사이트가 방문자의 브라우저로 요청을 보내 그 방문자의 IP 한도를 채우기 -----
   const victimIp = '203.0.113.90';
